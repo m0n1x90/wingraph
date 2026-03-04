@@ -120,7 +120,7 @@ function drawDriverIcon(ctx: CanvasRenderingContext2D, x: number, y: number, siz
   ctx.roundRect(x - s * 0.4, y - s * 0.4, s * 0.8, s * 0.8, s * 0.06);
   ctx.fill();
   const pinCount = 3;
-  ctx.fillStyle = "rgba(0,0,0,0.15)";
+  ctx.fillStyle = "rgba(255,255,255,0.2)";
   for (let i = 0; i < pinCount; i++) {
     const offset = (i - 1) * s * 0.4;
     ctx.fillRect(x + offset - s * 0.06, y - s * 0.9, s * 0.12, s * 0.28);
@@ -155,28 +155,28 @@ const FUNC_NODE_SIZE = 7;
 // ── Cluster colours (translucent bubble fills) ────────────────────────────────
 
 const CLUSTER_PALETTE = [
-  "rgba(59,130,246,0.07)",   // blue
-  "rgba(239,68,68,0.07)",    // red
-  "rgba(139,92,246,0.07)",   // violet
-  "rgba(16,185,129,0.07)",   // emerald
-  "rgba(245,158,11,0.07)",   // amber
-  "rgba(236,72,153,0.07)",   // pink
-  "rgba(14,165,233,0.07)",   // sky
-  "rgba(168,85,247,0.07)",   // purple
-  "rgba(34,197,94,0.07)",    // green
-  "rgba(234,88,12,0.07)",    // orange
+  "rgba(59,130,246,0.10)",   // blue
+  "rgba(239,68,68,0.10)",    // red
+  "rgba(139,92,246,0.10)",   // violet
+  "rgba(16,185,129,0.10)",   // emerald
+  "rgba(245,158,11,0.10)",   // amber
+  "rgba(236,72,153,0.10)",   // pink
+  "rgba(14,165,233,0.10)",   // sky
+  "rgba(168,85,247,0.10)",   // purple
+  "rgba(34,197,94,0.10)",    // green
+  "rgba(234,88,12,0.10)",    // orange
 ];
 const CLUSTER_STROKE_PALETTE = [
-  "rgba(59,130,246,0.18)",
-  "rgba(239,68,68,0.18)",
-  "rgba(139,92,246,0.18)",
-  "rgba(16,185,129,0.18)",
-  "rgba(245,158,11,0.18)",
-  "rgba(236,72,153,0.18)",
-  "rgba(14,165,233,0.18)",
-  "rgba(168,85,247,0.18)",
-  "rgba(34,197,94,0.18)",
-  "rgba(234,88,12,0.18)",
+  "rgba(59,130,246,0.25)",
+  "rgba(239,68,68,0.25)",
+  "rgba(139,92,246,0.25)",
+  "rgba(16,185,129,0.25)",
+  "rgba(245,158,11,0.25)",
+  "rgba(236,72,153,0.25)",
+  "rgba(14,165,233,0.25)",
+  "rgba(168,85,247,0.25)",
+  "rgba(34,197,94,0.25)",
+  "rgba(234,88,12,0.25)",
 ];
 
 // ── Cluster detection via Union-Find ──────────────────────────────────────────
@@ -351,8 +351,8 @@ export default function GraphView() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    // Background
-    ctx.fillStyle = "#f8fafc";
+    // Background (dark theme)
+    ctx.fillStyle = "#0f1117";
     ctx.fillRect(0, 0, w, h);
 
     const tf = transformRef.current;
@@ -365,6 +365,23 @@ export default function GraphView() {
     const selId = selectedIdRef.current;
     const hovId = hoveredIdRef.current;
     const k = tf.k; // global zoom scale
+
+    // ── Build neighbor set for selection highlighting ───────────────────────
+    const hasSelection = !!selId;
+    const neighborSet = new Set<string>();
+    const relatedLinkIndices = new Set<number>();
+    if (hasSelection) {
+      neighborSet.add(selId);
+      for (let i = 0; i < links.length; i++) {
+        const src = (links[i].source as SimNode).id ?? links[i].source;
+        const tgt = (links[i].target as SimNode).id ?? links[i].target;
+        if (src === selId || tgt === selId) {
+          neighborSet.add(src as string);
+          neighborSet.add(tgt as string);
+          relatedLinkIndices.add(i);
+        }
+      }
+    }
 
     // ── Viewport bounds (simulation-space) for culling ─────────────────────
     const margin = 60 / k; // extra margin so partially visible items render
@@ -433,9 +450,9 @@ export default function GraphView() {
           cl.cy,
           cl.radius
         );
-        grad.addColorStop(0, cl.fill.replace("0.07", "0.12"));
+        grad.addColorStop(0, cl.fill.replace("0.10", "0.18"));
         grad.addColorStop(0.7, cl.fill);
-        grad.addColorStop(1, cl.fill.replace("0.07", "0.02"));
+        grad.addColorStop(1, cl.fill.replace("0.10", "0.03"));
         ctx.beginPath();
         ctx.arc(cl.cx, cl.cy, cl.radius, 0, Math.PI * 2);
         ctx.fillStyle = grad;
@@ -450,7 +467,8 @@ export default function GraphView() {
 
     // ── Links ──────────────────────────────────────────────────────────────
 
-    for (const link of links) {
+    for (let li = 0; li < links.length; li++) {
+      const link = links[li];
       const src = link.source as SimNode;
       const tgt = link.target as SimNode;
       if (
@@ -465,6 +483,8 @@ export default function GraphView() {
       if (!inView(src.x, src.y) && !inView(tgt.x, tgt.y)) continue;
 
       const isExp = link.type === "exports";
+      const isRelatedLink = hasSelection && relatedLinkIndices.has(li);
+      const isDimmedLink = hasSelection && !isRelatedLink;
       const dx = tgt.x - src.x;
       const dy = tgt.y - src.y;
       const len = Math.sqrt(dx * dx + dy * dy);
@@ -482,14 +502,27 @@ export default function GraphView() {
       ctx.beginPath();
       ctx.moveTo(src.x, src.y);
       ctx.quadraticCurveTo(cpx, cpy, tgt.x, tgt.y);
-      ctx.strokeStyle = isExp
-        ? "rgba(217,119,6,0.45)"
-        : "rgba(59,130,246,0.25)";
-      ctx.lineWidth = isExp ? 1.5 : 1;
+      if (isDimmedLink) {
+        ctx.strokeStyle = "rgba(255,255,255,0.15)";
+        ctx.lineWidth = 0.5;
+      } else if (isRelatedLink) {
+        ctx.strokeStyle = isExp
+          ? "rgba(245,158,11,0.9)"
+          : "rgba(96,165,250,0.85)";
+        ctx.lineWidth = isExp ? 2.5 : 2;
+        ctx.shadowColor = isExp ? "rgba(245,158,11,0.6)" : "rgba(96,165,250,0.5)";
+        ctx.shadowBlur = 6;
+      } else {
+        ctx.strokeStyle = isExp
+          ? "rgba(217,119,6,0.45)"
+          : "rgba(59,130,246,0.25)";
+        ctx.lineWidth = isExp ? 1.5 : 1;
+      }
       ctx.stroke();
+      ctx.shadowBlur = 0;
 
       // Arrowhead at 75% along the curve (skip at very low zoom)
-      if (showArrowheads) {
+      if (showArrowheads && !isDimmedLink) {
         const at = 0.75;
         const at1 = 1 - at;
         const ax =
@@ -515,9 +548,9 @@ export default function GraphView() {
             ay - uy * arrSz * 0.5 + ux * arrSz * 0.5
           );
           ctx.closePath();
-          ctx.fillStyle = isExp
-            ? "rgba(217,119,6,0.6)"
-            : "rgba(59,130,246,0.4)";
+          ctx.fillStyle = isRelatedLink
+            ? (isExp ? "rgba(245,158,11,0.95)" : "rgba(96,165,250,0.9)")
+            : (isExp ? "rgba(217,119,6,0.6)" : "rgba(59,130,246,0.4)");
           ctx.fill();
         }
       }
@@ -531,28 +564,46 @@ export default function GraphView() {
 
       const isSel = selId === node.id;
       const isHov = hovId === node.id;
+      const isNeighbor = hasSelection && neighborSet.has(node.id);
+      const isDimmedNode = hasSelection && !isNeighbor;
       const highlighted = isSel || isHov;
       const color = node.color || getNodeColor(node as GraphNode);
       const isFunc = node.type === "function";
       const base = isFunc ? FUNC_NODE_SIZE : NODE_BASE_SIZE;
-      const sz = highlighted ? base * 1.25 : base;
+      const sz = highlighted ? base * 1.25 : (isNeighbor && !isSel ? base * 1.1 : base);
 
       ctx.save();
 
+      // Dim unrelated nodes
+      if (isDimmedNode) {
+        ctx.globalAlpha = 0.35;
+      }
+
       // Glow / selection ring
       if (highlighted) {
+        ctx.globalAlpha = 1;
         ctx.shadowColor = color;
         ctx.shadowBlur = 15;
         ctx.beginPath();
         ctx.arc(node.x, node.y, sz + 4, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(0,0,0,0.25)";
+        ctx.strokeStyle = "rgba(255,255,255,0.35)";
         ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      } else if (isNeighbor && !isDimmedNode) {
+        // Subtle ring for neighbor nodes
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, sz + 3, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255,255,255,0.25)";
+        ctx.lineWidth = 1.5;
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
       ctx.fillStyle = color;
-      ctx.strokeStyle = "rgba(0,0,0,0.1)";
+      ctx.strokeStyle = "rgba(255,255,255,0.15)";
       ctx.lineWidth = 1;
 
       // LOD: use simple shapes at low zoom, detailed icons at high zoom
@@ -570,9 +621,10 @@ export default function GraphView() {
 
       ctx.restore();
 
-      // Label (skip at low zoom for performance)
+      // Label (skip at low zoom for performance; hide for dimmed nodes)
+      if (isDimmedNode) continue;
       const showThisLabel =
-        highlighted || (isFunc ? showFuncLabels : showLabels);
+        highlighted || isNeighbor || (isFunc ? showFuncLabels : showLabels);
       if (showThisLabel) {
         const fs = highlighted
           ? 11
@@ -586,10 +638,10 @@ export default function GraphView() {
         const px = 4;
         const py = 1.5;
 
-        // Label pill background
+        // Label pill background (dark theme)
         ctx.fillStyle = highlighted
-          ? "rgba(255,255,255,0.95)"
-          : "rgba(255,255,255,0.8)";
+          ? "rgba(30,30,40,0.95)"
+          : "rgba(20,20,30,0.8)";
         ctx.beginPath();
         ctx.roundRect(
           node.x - tw / 2 - px,
@@ -599,11 +651,11 @@ export default function GraphView() {
           3
         );
         ctx.fill();
-        ctx.strokeStyle = "rgba(0,0,0,0.1)";
+        ctx.strokeStyle = "rgba(255,255,255,0.12)";
         ctx.lineWidth = 0.5;
         ctx.stroke();
 
-        ctx.fillStyle = highlighted ? "#111" : "rgba(0,0,0,0.7)";
+        ctx.fillStyle = highlighted ? "#f0f0f0" : "rgba(255,255,255,0.75)";
         ctx.fillText(node.name, node.x, ly);
 
         // Type badge on hover / select
@@ -659,7 +711,7 @@ export default function GraphView() {
     const scale = Math.min(
       dims.width / (gw + padding * 2),
       dims.height / (gh + padding * 2),
-      10
+      2
     );
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
@@ -684,13 +736,46 @@ export default function GraphView() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || graphData.nodes.length === 0) {
+      // Cancel any pending animation frame
+      cancelAnimationFrame(drawRafRef.current);
+      drawRafRef.current = 0;
+      // Stop any running simulation
+      simulationRef.current?.stop();
+      simulationRef.current = null;
+      // Clear all data refs
       nodesRef.current = [];
       linksRef.current = [];
+      clustersRef.current = [];
+      quadtreeRef.current = null;
+      hoveredIdRef.current = null;
+      // Clear zoom / selection refs
+      zoomBehaviorRef.current = null;
+      canvasSelRef.current = null;
+      transformRef.current = d3.zoomIdentity;
+      // Clear the canvas so no stale frame lingers
+      if (canvas) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          const dpr = window.devicePixelRatio || 1;
+          const w = canvas.width / dpr;
+          const h = canvas.height / dpr;
+          ctx.save();
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = "#0f1117";
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
+        }
+      }
       return;
     }
 
     const sel = d3.select(canvas);
     canvasSelRef.current = sel;
+
+    // Reset zoom transform and hover state for the new graph
+    transformRef.current = d3.zoomIdentity;
+    hoveredIdRef.current = null;
 
     // Build simulation data from store graphData
     const rawLinks = graphData.links.map((l) => ({
@@ -855,7 +940,9 @@ export default function GraphView() {
           .distance(dist)
       )
       .force("charge", d3.forceManyBody().strength(charge))
-      .force("center", d3.forceCenter(0, 0).strength(0.02))
+      .force("center", d3.forceCenter(0, 0).strength(0.03))
+      .force("x", d3.forceX<SimNode>(0).strength(0.15))
+      .force("y", d3.forceY<SimNode>(0).strength(0.15))
       .force(
         "collide",
         d3
@@ -908,12 +995,37 @@ export default function GraphView() {
         }
         return true;
       })
+      .on("start", (event) => {
+        (zoom as any).__startTransform = event.transform;
+      })
       .on("zoom", (event) => {
         transformRef.current = event.transform;
         cancelAnimationFrame(drawRafRef.current);
         drawRafRef.current = requestAnimationFrame(draw);
+      })
+      .on("end", (event) => {
+        const st = (zoom as any).__startTransform as d3.ZoomTransform | undefined;
+        if (
+          st &&
+          event.transform.k === st.k &&
+          event.transform.x === st.x &&
+          event.transform.y === st.y
+        ) {
+          // Transform unchanged → was a click, not a pan/zoom
+          const se = event.sourceEvent as MouseEvent | null;
+          if (se) {
+            const tr = transformRef.current;
+            const node = findNodeAt(tr.invertX(se.offsetX), tr.invertY(se.offsetY));
+            if (!node) {
+              setSelectedNode(null);
+              draw();
+            }
+          }
+        }
       });
 
+    // Reset d3-zoom's internal DOM state so we start from identity
+    sel.call(zoom.transform, d3.zoomIdentity);
     sel.call(zoom);
     zoomBehaviorRef.current = zoom;
 
@@ -940,13 +1052,13 @@ export default function GraphView() {
 
     const onDown = (e: MouseEvent) => {
       if (e.button !== 0) return; // left button only
+      startX = e.offsetX;
+      startY = e.offsetY;
+      moved = false;
       const tr = transformRef.current;
       const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
       if (node) {
         dragNode = node;
-        startX = e.offsetX;
-        startY = e.offsetY;
-        moved = false;
         node.fx = node.x;
         node.fy = node.y;
         sim.alphaTarget(0.3).restart();
@@ -956,10 +1068,12 @@ export default function GraphView() {
     const onMove = (e: MouseEvent) => {
       const tr = transformRef.current;
 
+      // Track movement for click detection
+      const dx = e.offsetX - startX;
+      const dy = e.offsetY - startY;
+      if (dx * dx + dy * dy > 9) moved = true;
+
       if (dragNode) {
-        const dx = e.offsetX - startX;
-        const dy = e.offsetY - startY;
-        if (dx * dx + dy * dy > 9) moved = true;
         dragNode.fx = tr.invertX(e.offsetX);
         dragNode.fy = tr.invertY(e.offsetY);
         return;
@@ -1026,8 +1140,12 @@ export default function GraphView() {
 
     return () => {
       cancelAnimationFrame(drawRafRef.current);
+      drawRafRef.current = 0;
       sim.stop();
+      simulationRef.current = null;
       quadtreeRef.current = null;
+      zoomBehaviorRef.current = null;
+      canvasSelRef.current = null;
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mouseup", onUp);
@@ -1082,7 +1200,7 @@ export default function GraphView() {
     return (
       <div
         ref={containerRef}
-        className="flex-1 h-full min-h-0 flex items-center justify-center bg-slate-50"
+        className="flex-1 h-full min-h-0 flex items-center justify-center bg-[#0f1117]"
       >
         <div className="text-center text-muted-foreground">
           <div className="text-6xl mb-4 opacity-30">🔍</div>
@@ -1098,7 +1216,7 @@ export default function GraphView() {
   return (
     <div
       ref={containerRef}
-      className="flex-1 h-full min-h-0 relative overflow-hidden bg-slate-50 cursor-grab active:cursor-grabbing"
+      className="flex-1 h-full min-h-0 relative overflow-hidden bg-[#0f1117] cursor-grab active:cursor-grabbing"
     >
       <canvas
         ref={canvasRef}
@@ -1107,7 +1225,7 @@ export default function GraphView() {
       />
 
       {/* Legend */}
-      <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 z-10 bg-white/90 border border-border rounded-lg p-2.5 sm:p-3 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
+      <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 z-10 bg-card/90 border border-border rounded-lg p-2.5 sm:p-3 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
         <div className="font-semibold mb-2 text-foreground">Legend</div>
         <div className="flex flex-col gap-1.5 sm:gap-2">
           <div className="flex items-center gap-2">
@@ -1121,7 +1239,7 @@ export default function GraphView() {
                 cy="8"
                 r="6"
                 fill="#3b82f6"
-                stroke="#00000015"
+                stroke="#ffffff20"
                 strokeWidth="1"
               />
             </svg>{" "}
@@ -1138,7 +1256,7 @@ export default function GraphView() {
                 cy="8"
                 r="6"
                 fill="#10b981"
-                stroke="#00000015"
+                stroke="#ffffff20"
                 strokeWidth="1"
               />
             </svg>{" "}
@@ -1149,7 +1267,7 @@ export default function GraphView() {
               <polygon
                 points="8,2 14,8 8,14 2,8"
                 fill="#f59e0b"
-                stroke="#00000015"
+                stroke="#ffffff20"
                 strokeWidth="0.5"
               />
             </svg>{" "}
@@ -1168,7 +1286,7 @@ export default function GraphView() {
       </div>
 
       {/* Stats overlay */}
-      <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-10 bg-white/90 border border-border rounded-lg px-3 py-1.5 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
+      <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-10 bg-card/90 border border-border rounded-lg px-3 py-1.5 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
         <span className="font-semibold">{graphData.nodes.length}</span>
         {canExpand && (
           <span className="text-muted-foreground"> / {fullGraphData.nodes.length}</span>
@@ -1184,21 +1302,21 @@ export default function GraphView() {
       {/* Expand controls — bottom center of graph */}
       {canExpand && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-auto">
-          <div className="bg-white/95 border border-border rounded-xl px-5 py-3 backdrop-blur-sm shadow-lg flex flex-col items-center gap-2.5">
+          <div className="bg-card/95 border border-border rounded-xl px-5 py-3 backdrop-blur-sm shadow-lg flex flex-col items-center gap-2.5">
             <span className="text-xs text-muted-foreground">
               Showing <span className="font-semibold text-foreground">{visibleCount}</span> of <span className="font-semibold text-foreground">{fullGraphData.nodes.length}</span> nodes
             </span>
             <div className="flex items-center gap-2">
               <button
                 onClick={expandGraph}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-500 text-white hover:bg-blue-600 transition-colors font-medium text-xs shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 transition-colors font-medium text-xs shadow-sm"
                 title="Load 100 more nodes"
               >
                 <Plus className="w-3.5 h-3.5" /> Load More
               </button>
               <button
                 onClick={showAll}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-700 text-white hover:bg-slate-800 transition-colors font-medium text-xs shadow-sm"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-600 text-white hover:bg-slate-500 transition-colors font-medium text-xs shadow-sm"
                 title="Load all remaining nodes"
               >
                 <ChevronsRight className="w-3.5 h-3.5" /> Show All
@@ -1213,21 +1331,21 @@ export default function GraphView() {
         <DetailPanelToggle />
         <button
           onClick={handleZoomToFit}
-          className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+          className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Recenter"
         >
           <Locate className="w-4 h-4" />
         </button>
         <button
           onClick={handleZoomIn}
-          className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+          className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Zoom in"
         >
           <ZoomIn className="w-4 h-4" />
         </button>
         <button
           onClick={handleZoomOut}
-          className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+          className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Zoom out"
         >
           <ZoomOut className="w-4 h-4" />
@@ -1245,7 +1363,7 @@ function DetailPanelToggle() {
   return (
     <button
       onClick={toggleDetailPanel}
-      className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+      className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
       title={detailPanelOpen ? "Hide details" : "Show details"}
     >
       {detailPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}

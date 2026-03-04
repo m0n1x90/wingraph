@@ -131,7 +131,7 @@
   min-width: 0 !important;
 }
 
-/* Custom scrollbar matching ScrollArea thumb (slate-400/500) */
+/* Custom scrollbar matching ScrollArea thumb */
 .styled-scrollbar::-webkit-scrollbar {
   width: 10px;
 }
@@ -139,15 +139,15 @@
   background: transparent;
 }
 .styled-scrollbar::-webkit-scrollbar-thumb {
-  background-color: #94a3b8; /* slate-400 */
+  background-color: #64748b; /* slate-500 */
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 .styled-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: #64748b; /* slate-500 */
+  background-color: #94a3b8; /* slate-400 */
 }
 .styled-scrollbar {
-  scrollbar-color: #94a3b8 transparent;
+  scrollbar-color: #64748b transparent;
   scrollbar-width: thin;
 }

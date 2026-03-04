@@ -180,7 +180,7 @@ export default function QueryBar() {
                   </span>
                 }
               >
-                {queryHistory.slice(0, 10).map((q, i) => (
+                {queryHistory.slice(0, 5).map((q, i) => (
                   <CommandItem
                     key={i}
                     value={`history ${q}`}

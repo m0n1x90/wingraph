@@ -16,10 +16,10 @@ import {
 type SortKey = "name" | "type" | "imports" | "exports";
 
 const typeConfig = {
-  exe: { label: "EXE", color: "text-red-600 bg-red-50 border-red-200", icon: Monitor },
-  dll: { label: "DLL", color: "text-blue-600 bg-blue-50 border-blue-200", icon: Cog },
-  sys: { label: "SYS", color: "text-purple-600 bg-purple-50 border-purple-200", icon: Cpu },
-  ocx: { label: "OCX", color: "text-green-600 bg-green-50 border-green-200", icon: Cog },
+  exe: { label: "EXE", color: "text-red-400 bg-red-500/15 border-red-500/30", icon: Monitor },
+  dll: { label: "DLL", color: "text-blue-400 bg-blue-500/15 border-blue-500/30", icon: Cog },
+  sys: { label: "SYS", color: "text-purple-400 bg-purple-500/15 border-purple-500/30", icon: Cpu },
+  ocx: { label: "OCX", color: "text-green-400 bg-green-500/15 border-green-500/30", icon: Cog },
 } as const;
 
 const ROW_HEIGHT = 52; // px per row

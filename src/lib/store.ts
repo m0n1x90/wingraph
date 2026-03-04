@@ -3,8 +3,8 @@ import { WinBinary, WinGraphData, GraphData, QueryResult } from "./types";
 import { executeQuery, PREBUILT_QUERIES } from "./query-engine";
 
 // How many nodes to show initially / per expansion
-const INITIAL_BATCH = 150;
-const EXPAND_BATCH = 100;
+const INITIAL_BATCH = 50;
+const EXPAND_BATCH = 50;
 
 /** Build a subset of graphData that only includes the first `count` nodes
  *  and only the links whose both endpoints are in that subset. */
@@ -130,7 +130,7 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
       canExpand: count < full.nodes.length,
       queryResult: result,
       currentQuery: query,
-      queryHistory: [query, ...queryHistory.filter(q => q !== query)].slice(0, 50),
+      queryHistory: [query, ...queryHistory.filter(q => q !== query)].slice(0, 5),
     });
   },
   setCurrentQuery: (currentQuery) => set({ currentQuery }),

@@ -216,6 +216,7 @@ function queryMostImported(binaries: WinBinary[]): QueryResult {
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
+  const linkSet = new Set<string>();
 
   for (const { dllId, count, importers } of sorted) {
     addDllNode(nodeSet, nodes, dllId, dllId);
@@ -225,7 +226,11 @@ function queryMostImported(binaries: WinBinary[]): QueryResult {
 
     for (const { bin, imp } of importers) {
       addBinaryNode(nodeSet, nodes, bin);
-      links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+      const key = linkKey(dllId, bin.id, "imports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
+        links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+      }
     }
   }
 
@@ -235,8 +240,32 @@ function queryMostImported(binaries: WinBinary[]): QueryResult {
 function queryMostExports(binaries: WinBinary[]): QueryResult {
   ensureIndex(binaries);
   const sorted = [...binaries].filter(b => b.exports.length > 0).sort((a, b) => b.exports.length - a.exports.length);
-  const nodes: GraphNode[] = sorted.map(b => ({ ...makeBinaryNode(b), val: b.exports.length / 10 + 3 }));
-  return { query: "SHOW MOST EXPORTS", graphData: { nodes, links: [] }, summary: `Top ${sorted.length} binaries by export count. Leader: ${sorted[0]?.name || "N/A"} (${sorted[0]?.exports.length || 0} exports)`, count: sorted.length };
+  const nodes: GraphNode[] = [];
+  const links: GraphLink[] = [];
+  const nodeSet = new Set<string>();
+  const linkSet = new Set<string>();
+
+  // Add all exporting binaries as nodes
+  for (const b of sorted) {
+    nodeSet.add(b.id);
+    nodes.push({ ...makeBinaryNode(b), val: b.exports.length / 10 + 3 });
+  }
+
+  // Add import links between these binaries
+  for (const b of sorted) {
+    for (const imp of b.imports) {
+      const dllId = imp.dll.toLowerCase();
+      if (nodeSet.has(dllId)) {
+        const key = linkKey(dllId, b.id, "imports");
+        if (!linkSet.has(key)) {
+          linkSet.add(key);
+          links.push({ source: dllId, target: b.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+        }
+      }
+    }
+  }
+
+  return { query: "SHOW MOST EXPORTS", graphData: { nodes, links }, summary: `Top ${sorted.length} binaries by export count. Leader: ${sorted[0]?.name || "N/A"} (${sorted[0]?.exports.length || 0} exports)`, count: sorted.length };
 }
 
 function queryExeImports(binaries: WinBinary[]): QueryResult {
@@ -272,14 +301,19 @@ function querySharedImports(binaries: WinBinary[]): QueryResult {
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
+  const linkSet = new Set<string>();
 
   for (const [dllId, importers] of shared) {
     addDllNode(nodeSet, nodes, dllId, dllId);
     const dllNode = nodes.find(n => n.id === dllId);
     if (dllNode) dllNode.val = importers.length * 3;
-    for (const { bin } of importers) {
+    for (const { bin, imp } of importers) {
       addBinaryNode(nodeSet, nodes, bin);
-      links.push({ source: dllId, target: bin.id, type: "imports" });
+      const key = linkKey(dllId, bin.id, "imports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
+        links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+      }
     }
   }
 
@@ -362,31 +396,48 @@ function queryFindFunction(funcName: string, binaries: WinBinary[]): QueryResult
   nodes.push({ id: funcNodeId, name: funcName, type: "function", val: 10, color: "#f59e0b" });
   nodeSet.add(funcNodeId);
 
+  const linkSet = new Set<string>();
+
   let exporterCount = 0;
   for (const bin of binaries) {
-    if (bin.exports.some(e => e.toLowerCase().includes(term))) {
+    if (bin.exports.some(e => e.toLowerCase() === term)) {
       exporterCount++;
       addBinaryNode(nodeSet, nodes, bin);
-      links.push({ source: bin.id, target: funcNodeId, type: "exports", label: "exports" });
+      const key = linkKey(bin.id, funcNodeId, "exports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
+        links.push({ source: bin.id, target: funcNodeId, type: "exports", label: "exports" });
+      }
     }
   }
 
   let importerCount = 0;
   for (const bin of binaries) {
     for (const imp of bin.imports) {
-      if (imp.functions.some(f => f.toLowerCase().includes(term))) {
+      if (imp.functions.some(f => f.toLowerCase() === term)) {
         importerCount++;
         addBinaryNode(nodeSet, nodes, bin);
         const dllId = imp.dll.toLowerCase();
         addDllNode(nodeSet, nodes, dllId, imp.dll);
-        links.push({ source: funcNodeId, target: bin.id, type: "imports", label: "calls" });
-        links.push({ source: dllId, target: funcNodeId, type: "exports", label: "from" });
+        const k1 = linkKey(funcNodeId, bin.id, "imports");
+        if (!linkSet.has(k1)) {
+          linkSet.add(k1);
+          links.push({ source: funcNodeId, target: bin.id, type: "imports", label: "calls" });
+        }
+        const k2 = linkKey(dllId, funcNodeId, "exports");
+        if (!linkSet.has(k2)) {
+          linkSet.add(k2);
+          links.push({ source: dllId, target: funcNodeId, type: "exports", label: "from" });
+        }
         break;
       }
     }
   }
 
   const totalRefs = exporterCount + importerCount;
+  if (totalRefs === 0) {
+    return { query: `FIND FUNCTION ${funcName}`, graphData: { nodes: [], links: [] }, summary: `Function "${funcName}" not found`, count: 0 };
+  }
   return {
     query: `FIND FUNCTION ${funcName}`,
     graphData: { nodes, links },
@@ -431,10 +482,15 @@ function queryImportersOf(dllName: string, binaries: WinBinary[]): QueryResult {
   const dll = binaries.find(b => b.id === term || b.name.toLowerCase().includes(term));
   const dllId = dll?.id || term;
   const dllNodeName = dll?.name || dllName;
+
+  const importers = _dllImportersMap.get(dllId) || [];
+  if (!dll && importers.length === 0) {
+    return { query: `SHOW IMPORTERS OF ${dllName}`, graphData: { nodes: [], links: [] }, summary: `DLL "${dllName}" not found`, count: 0 };
+  }
+
   nodes.push(dll ? { ...makeBinaryNode(dll), val: 10 } : { id: dllId, name: dllNodeName, type: "binary", binaryType: "dll", val: 10 });
   nodeSet.add(dllId);
 
-  const importers = _dllImportersMap.get(dllId) || [];
   for (const { bin, imp } of importers) {
     addBinaryNode(nodeSet, nodes, bin);
     links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
@@ -452,7 +508,7 @@ function queryExportersOf(funcName: string, binaries: WinBinary[]): QueryResult 
   const nodeSet = new Set<string>([funcNodeId]);
 
   for (const bin of binaries) {
-    if (bin.exports.some(e => e.toLowerCase().includes(term))) {
+    if (bin.exports.some(e => e.toLowerCase() === term)) {
       if (!nodeSet.has(bin.id)) {
         nodeSet.add(bin.id);
         nodes.push(makeBinaryNode(bin));
@@ -461,7 +517,11 @@ function queryExportersOf(funcName: string, binaries: WinBinary[]): QueryResult 
     }
   }
 
-  return { query: `FIND EXPORTERS OF ${funcName}`, graphData: { nodes, links }, summary: `${nodes.length - 1} binaries export "${funcName}"`, count: nodes.length - 1 };
+  const exporterCount = nodes.length - 1;
+  if (exporterCount === 0) {
+    return { query: `FIND EXPORTERS OF ${funcName}`, graphData: { nodes: [], links: [] }, summary: `Function "${funcName}" not found in any exports`, count: 0 };
+  }
+  return { query: `FIND EXPORTERS OF ${funcName}`, graphData: { nodes, links }, summary: `${exporterCount} binaries export "${funcName}"`, count: exporterCount };
 }
 
 function queryChain(name: string, binaries: WinBinary[]): QueryResult {
@@ -507,12 +567,12 @@ function querySearch(term: string, binaries: WinBinary[]): QueryResult {
   ensureIndex(binaries);
   const t = term.toLowerCase();
 
-  // Check if the term matches any function names
+  // Check if the term matches any function names (exact match)
   let isFunctionHit = false;
   for (const bin of binaries) {
-    if (bin.exports.some(e => e.toLowerCase().includes(t))) { isFunctionHit = true; break; }
+    if (bin.exports.some(e => e.toLowerCase() === t)) { isFunctionHit = true; break; }
     for (const imp of bin.imports) {
-      if (imp.functions.some(f => f.toLowerCase().includes(t))) { isFunctionHit = true; break; }
+      if (imp.functions.some(f => f.toLowerCase() === t)) { isFunctionHit = true; break; }
     }
     if (isFunctionHit) break;
   }
@@ -522,6 +582,7 @@ function querySearch(term: string, binaries: WinBinary[]): QueryResult {
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
+  const linkSet = new Set<string>();
 
   for (const bin of binaries) {
     if (bin.name.toLowerCase().includes(t) || bin.id.includes(t)) {
@@ -530,14 +591,22 @@ function querySearch(term: string, binaries: WinBinary[]): QueryResult {
       for (const imp of bin.imports) {
         const dllId = imp.dll.toLowerCase();
         addDllNode(nodeSet, nodes, dllId, imp.dll);
-        links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+        const key = linkKey(dllId, bin.id, "imports");
+        if (!linkSet.has(key)) {
+          linkSet.add(key);
+          links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+        }
       }
 
       // Who imports this binary?
       const importers = _dllImportersMap.get(bin.id) || [];
       for (const { bin: other, imp } of importers) {
         addBinaryNode(nodeSet, nodes, other);
-        links.push({ source: bin.id, target: other.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+        const key = linkKey(bin.id, other.id, "imports");
+        if (!linkSet.has(key)) {
+          linkSet.add(key);
+          links.push({ source: bin.id, target: other.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+        }
       }
     }
   }

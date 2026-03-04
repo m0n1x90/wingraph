@@ -108,7 +108,7 @@ export default function Home() {
           <Separator orientation="vertical" className="h-4" />
 
           <div className="flex items-center gap-2">
-            <Network className="w-4 h-4 text-blue-600 md:hidden" />
+            <Network className="w-4 h-4 text-blue-400 md:hidden" />
             <span className="text-sm font-semibold md:hidden">WinGraph</span>
           </div>
 
@@ -121,7 +121,7 @@ export default function Home() {
             )}
 
             {isLoading && (
-              <div className="flex items-center gap-1.5 text-xs text-blue-600">
+              <div className="flex items-center gap-1.5 text-xs text-blue-400">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 <span className="hidden sm:inline">Loading...</span>
               </div>
@@ -161,7 +161,7 @@ export default function Home() {
             {isLoading && !dataLoaded ? (
               <div className="flex-1 flex items-center justify-center">
                 <div className="text-center">
-                  <Loader2 className="w-10 h-10 mx-auto mb-4 text-blue-600 animate-spin" />
+                  <Loader2 className="w-10 h-10 mx-auto mb-4 text-blue-400 animate-spin" />
                   <p className="text-sm text-muted-foreground">Loading binary data...</p>
                 </div>
               </div>
