@@ -108,7 +108,7 @@ export default function Home() {
           <Separator orientation="vertical" className="h-4" />
 
           <div className="flex items-center gap-2">
-            <Network className="w-4 h-4 text-blue-400 md:hidden" />
+            <Radar className="w-4 h-4 text-amber-500 md:hidden" />
             <span className="text-sm font-semibold md:hidden">WinGraph</span>
           </div>
 

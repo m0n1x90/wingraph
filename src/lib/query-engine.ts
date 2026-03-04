@@ -146,7 +146,7 @@ let _indexedBinaries: WinBinary[] | null = null;
 let _binaryMap: Map<string, WinBinary>;              // id → binary
 let _dllImportersMap: Map<string, { bin: WinBinary; imp: { dll: string; functions: string[] } }[]>;
 
-function ensureIndex(binaries: WinBinary[]) {
+export function ensureIndex(binaries: WinBinary[]) {
   if (_indexedBinaries === binaries) return;
   _indexedBinaries = binaries;
   _binaryMap = new Map(binaries.map(b => [b.id, b]));
@@ -161,7 +161,7 @@ function ensureIndex(binaries: WinBinary[]) {
   }
 }
 
-function lookupBinary(id: string): WinBinary | undefined {
+export function lookupBinary(id: string): WinBinary | undefined {
   return _binaryMap.get(id);
 }
 
@@ -616,7 +616,7 @@ function querySearch(term: string, binaries: WinBinary[]): QueryResult {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function makeBinaryNode(bin: WinBinary): GraphNode {
+export function makeBinaryNode(bin: WinBinary): GraphNode {
   return {
     id: bin.id,
     name: bin.name,

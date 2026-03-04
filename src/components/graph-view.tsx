@@ -4,7 +4,7 @@ import { useWinGraphStore } from "@/lib/store";
 import { getNodeColor } from "@/lib/query-engine";
 import { GraphNode } from "@/lib/types";
 import { useRef, useEffect, useState, useCallback } from "react";
-import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose } from "lucide-react";
+import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose, Download, Upload, Pin, PinOff } from "lucide-react";
 import * as d3 from "d3";
 
 // ── Simulation types ──────────────────────────────────────────────────────────
@@ -251,7 +251,7 @@ function computeClusters(
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function GraphView() {
-  const { graphData, setSelectedNode, selectedNode, fullGraphData, canExpand, expandGraph, showAll, visibleCount } = useWinGraphStore();
+  const { graphData, setSelectedNode, selectedNode, fullGraphData, canExpand, expandGraph, showAll, visibleCount, expandNodeImports, expandNodeExports } = useWinGraphStore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -268,8 +268,11 @@ export default function GraphView() {
   const dimensionsRef = useRef({ width: 800, height: 600 });
   const quadtreeRef = useRef<d3.Quadtree<SimNode> | null>(null);
   const drawRafRef = useRef<number>(0);
+  /** Survives cleanup so the next effect can detect expand vs fresh query */
+  const prevNodePositionsRef = useRef<Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>>(new Map());
 
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string; nodeName: string; isPinned: boolean } | null>(null);
 
   // Sync state → refs
   selectedIdRef.current = selectedNode;
@@ -752,6 +755,8 @@ export default function GraphView() {
       zoomBehaviorRef.current = null;
       canvasSelRef.current = null;
       transformRef.current = d3.zoomIdentity;
+      // Clear saved positions so next query is treated as fresh
+      prevNodePositionsRef.current = new Map();
       // Clear the canvas so no stale frame lingers
       if (canvas) {
         const ctx = canvas.getContext("2d");
@@ -773,9 +778,16 @@ export default function GraphView() {
     const sel = d3.select(canvas);
     canvasSelRef.current = sel;
 
-    // Reset zoom transform and hover state for the new graph
-    transformRef.current = d3.zoomIdentity;
+    // Detect expand vs fresh query using the saved positions ref
+    const prevPositions = prevNodePositionsRef.current;
+    const isExpand = prevPositions.size > 0 &&
+      graphData.nodes.some((n) => prevPositions.has(n.id));
+
+    // Reset hover state; only reset zoom transform for fresh queries
     hoveredIdRef.current = null;
+    if (!isExpand) {
+      transformRef.current = d3.zoomIdentity;
+    }
 
     // Build simulation data from store graphData
     const rawLinks = graphData.links.map((l) => ({
@@ -828,15 +840,47 @@ export default function GraphView() {
     }
     clustersRef.current = clusterInfos;
 
-    // Place nodes near their cluster center with jitter
+    // Build a quick lookup: for each new node, find a neighbor that already has a position
+    const neighborPosMap = new Map<string, { x: number; y: number }>();
+    if (isExpand) {
+      for (const link of rawLinks) {
+        const src = typeof link.source === "string" ? link.source : (link.source as SimNode).id;
+        const tgt = typeof link.target === "string" ? link.target : (link.target as SimNode).id;
+        if (prevPositions.has(src) && !prevPositions.has(tgt)) {
+          const p = prevPositions.get(src)!;
+          neighborPosMap.set(tgt, { x: p.x, y: p.y });
+        }
+        if (prevPositions.has(tgt) && !prevPositions.has(src)) {
+          const p = prevPositions.get(tgt)!;
+          neighborPosMap.set(src, { x: p.x, y: p.y });
+        }
+      }
+    }
+
+    // Place nodes: restore previous positions for existing nodes, place new ones near neighbor
     const nodes: SimNode[] = graphData.nodes.map((n) => {
       const cid = clusterMap.get(n.id) ?? 0;
       const center = clusterCenters.get(cid) || { x: 0, y: 0 };
+      const prev = prevPositions.get(n.id);
+      if (prev) {
+        return {
+          ...n,
+          clusterId: cid,
+          x: prev.x,
+          y: prev.y,
+          fx: prev.fx,
+          fy: prev.fy,
+        };
+      }
+      // New node — place near connected neighbor if possible
+      const neighbor = neighborPosMap.get(n.id);
+      const baseX = neighbor ? neighbor.x : center.x;
+      const baseY = neighbor ? neighbor.y : center.y;
       return {
         ...n,
         clusterId: cid,
-        x: center.x + (Math.random() - 0.5) * 60,
-        y: center.y + (Math.random() - 0.5) * 60,
+        x: baseX + (Math.random() - 0.5) * 80,
+        y: baseY + (Math.random() - 0.5) * 80,
       };
     });
     const links: SimLink[] = rawLinks;
@@ -977,7 +1021,13 @@ export default function GraphView() {
       .addAll(nodes);
 
     // Warmup ticks (synchronous, no events dispatched)
-    for (let i = 0; i < warmupTicks; i++) sim.tick();
+    if (isExpand) {
+      // Gentler restart for expand — lower alpha so existing nodes barely move
+      sim.alpha(0.3);
+      for (let i = 0; i < 5; i++) sim.tick();
+    } else {
+      for (let i = 0; i < warmupTicks; i++) sim.tick();
+    }
 
     // ── d3-zoom (pan + scroll-wheel zoom) ───────────────────────────────────
 
@@ -987,9 +1037,10 @@ export default function GraphView() {
       .filter((event: Event) => {
         // Always allow wheel zoom & double-click zoom
         if (event.type === "wheel" || event.type === "dblclick") return true;
-        // For mousedown: only allow zoom-pan when NOT on a node
+        // For mousedown: only allow left-button zoom-pan and only when NOT on a node
         if (event.type === "mousedown") {
           const me = event as MouseEvent;
+          if (me.button !== 0) return false; // reject right / middle click
           const tr = transformRef.current;
           return !findNodeAt(tr.invertX(me.offsetX), tr.invertY(me.offsetY));
         }
@@ -997,6 +1048,7 @@ export default function GraphView() {
       })
       .on("start", (event) => {
         (zoom as any).__startTransform = event.transform;
+        setCtxMenu(null); // close context menu on pan/zoom
       })
       .on("zoom", (event) => {
         transformRef.current = event.transform;
@@ -1024,24 +1076,29 @@ export default function GraphView() {
         }
       });
 
-    // Reset d3-zoom's internal DOM state so we start from identity
-    sel.call(zoom.transform, d3.zoomIdentity);
+    // Reset d3-zoom's internal DOM state
+    if (isExpand) {
+      // Preserve current zoom transform for expand
+      sel.call(zoom.transform, transformRef.current);
+    } else {
+      sel.call(zoom.transform, d3.zoomIdentity);
+    }
     sel.call(zoom);
     zoomBehaviorRef.current = zoom;
 
-    // Immediately zoom-to-fit after warmup so graph is centered
-    // Use a short delay to ensure the container has been measured by the browser
-    requestAnimationFrame(() => {
-      zoomToFit(0, 40);
-      // Also fit again with animation once simulation fully settles
-      let fitted = false;
-      sim.on("end.autofit", () => {
-        if (!fitted) {
-          fitted = true;
-          zoomToFit(400, 40);
-        }
+    // Zoom-to-fit (only for fresh queries, not expands)
+    if (!isExpand) {
+      requestAnimationFrame(() => {
+        zoomToFit(0, 40);
+        let fitted = false;
+        sim.on("end.autofit", () => {
+          if (!fitted) {
+            fitted = true;
+            zoomToFit(400, 40);
+          }
+        });
       });
-    });
+    }
 
     // ── Node drag + click + hover ───────────────────────────────────────────
 
@@ -1051,7 +1108,8 @@ export default function GraphView() {
     let moved = false;
 
     const onDown = (e: MouseEvent) => {
-      if (e.button !== 0) return; // left button only
+      if (e.button !== 0) return; // only handle left-click; right-click handled by React onContextMenu
+      setCtxMenu(null); // close context menu on any left click
       startX = e.offsetX;
       startY = e.offsetY;
       moved = false;
@@ -1118,27 +1176,21 @@ export default function GraphView() {
       dragNode = null;
     };
 
-    // Right-click to unpin a node
-    const onCtx = (e: MouseEvent) => {
-      e.preventDefault();
-      const tr = transformRef.current;
-      const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
-      if (node) {
-        node.fx = null;
-        node.fy = null;
-        sim.alphaTarget(0.3).restart();
-        setTimeout(() => sim.alphaTarget(0), 500);
-      }
-    };
-
     canvas.addEventListener("mousedown", onDown);
     canvas.addEventListener("mousemove", onMove);
     canvas.addEventListener("mouseup", onUp);
-    canvas.addEventListener("contextmenu", onCtx);
 
     // ── Cleanup ─────────────────────────────────────────────────────────────
 
     return () => {
+      // Save current node positions BEFORE tearing down the simulation
+      // so the next effect can restore them (expand vs fresh query).
+      const posMap = new Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>();
+      for (const n of sim.nodes()) {
+        posMap.set(n.id, { x: n.x, y: n.y, fx: n.fx, fy: n.fy });
+      }
+      prevNodePositionsRef.current = posMap;
+
       cancelAnimationFrame(drawRafRef.current);
       drawRafRef.current = 0;
       sim.stop();
@@ -1149,7 +1201,6 @@ export default function GraphView() {
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mouseup", onUp);
-      canvas.removeEventListener("contextmenu", onCtx);
       sel.on(".zoom", null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1194,6 +1245,63 @@ export default function GraphView() {
     }
   }, []);
 
+  // ── Context menu handlers ───────────────────────────────────────────────────
+
+  const handleCtxExpandImports = useCallback(() => {
+    if (!ctxMenu) return;
+    expandNodeImports(ctxMenu.nodeId);
+    setCtxMenu(null);
+  }, [ctxMenu, expandNodeImports]);
+
+  const handleCtxExpandExports = useCallback(() => {
+    if (!ctxMenu) return;
+    expandNodeExports(ctxMenu.nodeId);
+    setCtxMenu(null);
+  }, [ctxMenu, expandNodeExports]);
+
+  const handleCtxTogglePin = useCallback(() => {
+    if (!ctxMenu) return;
+    const sim = simulationRef.current;
+    const nodes = nodesRef.current;
+    const node = nodes.find(n => n.id === ctxMenu.nodeId);
+    if (node && sim) {
+      if (node.fx != null) {
+        node.fx = null;
+        node.fy = null;
+      } else {
+        node.fx = node.x;
+        node.fy = node.y;
+      }
+      sim.alphaTarget(0.3).restart();
+      setTimeout(() => sim.alphaTarget(0), 500);
+    }
+    setCtxMenu(null);
+  }, [ctxMenu]);
+
+  // ── React-level right-click handler (immune to d3 stopImmediatePropagation) ─
+
+  const handleCanvasContextMenu = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const tr = transformRef.current;
+    const node = findNodeAt(tr.invertX(mx), tr.invertY(my));
+    if (node && node.type !== "function") {
+      setCtxMenu({
+        x: mx,
+        y: my,
+        nodeId: node.id,
+        nodeName: node.name,
+        isPinned: node.fx != null,
+      });
+    } else {
+      setCtxMenu(null);
+    }
+  }, [findNodeAt]);
+
   // ── Empty state ─────────────────────────────────────────────────────────────
 
   if (graphData.nodes.length === 0) {
@@ -1220,6 +1328,7 @@ export default function GraphView() {
     >
       <canvas
         ref={canvasRef}
+        onContextMenu={handleCanvasContextMenu}
         style={{ width: dimensions.width, height: dimensions.height }}
         className="block"
       />
@@ -1322,6 +1431,54 @@ export default function GraphView() {
                 <ChevronsRight className="w-3.5 h-3.5" /> Show All
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Context menu */}
+      {ctxMenu && (
+        <div
+          className="absolute z-50 pointer-events-auto"
+          style={{
+            left: Math.min(ctxMenu.x, dimensions.width - 200),
+            top: Math.min(ctxMenu.y, dimensions.height - 180),
+          }}
+        >
+          <div className="bg-card/95 border border-border rounded-lg shadow-xl backdrop-blur-sm py-1 min-w-[180px] text-sm text-foreground">
+            <div className="px-3 py-1.5 text-xs text-muted-foreground font-medium truncate max-w-[200px] border-b border-border mb-1">
+              {ctxMenu.nodeName}
+            </div>
+            <button
+              onClick={handleCtxExpandImports}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-accent transition-colors text-left"
+            >
+              <Download className="w-3.5 h-3.5 text-blue-400" />
+              Expand Imports
+            </button>
+            <button
+              onClick={handleCtxExpandExports}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-accent transition-colors text-left"
+            >
+              <Upload className="w-3.5 h-3.5 text-amber-400" />
+              Expand Exports
+            </button>
+            <div className="border-t border-border my-1" />
+            <button
+              onClick={handleCtxTogglePin}
+              className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-accent transition-colors text-left"
+            >
+              {ctxMenu.isPinned ? (
+                <>
+                  <PinOff className="w-3.5 h-3.5 text-muted-foreground" />
+                  Unpin Node
+                </>
+              ) : (
+                <>
+                  <Pin className="w-3.5 h-3.5 text-muted-foreground" />
+                  Pin Node
+                </>
+              )}
+            </button>
           </div>
         </div>
       )}

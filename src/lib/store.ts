@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { WinBinary, WinGraphData, GraphData, QueryResult } from "./types";
-import { executeQuery, PREBUILT_QUERIES } from "./query-engine";
+import { WinBinary, WinGraphData, GraphData, GraphNode, GraphLink, QueryResult } from "./types";
+import { executeQuery, PREBUILT_QUERIES, ensureIndex, lookupBinary, makeBinaryNode } from "./query-engine";
 
 // How many nodes to show initially / per expansion
 const INITIAL_BATCH = 50;
@@ -54,6 +54,10 @@ interface WinGraphStore {
   setIsLoading: (v: boolean) => void;
   sidebarOpen: boolean;
   setSidebarOpen: (v: boolean) => void;
+
+  // Node expansion (right-click)
+  expandNodeImports: (nodeId: string) => void;
+  expandNodeExports: (nodeId: string) => void;
 }
 
 export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
@@ -145,6 +149,90 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
   setIsLoading: (isLoading) => set({ isLoading }),
   sidebarOpen: true,
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+
+  expandNodeImports: (nodeId: string) => {
+    const { binaries, graphData } = get();
+    if (!binaries.length) return;
+    ensureIndex(binaries);
+    const bin = lookupBinary(nodeId);
+    if (!bin) return;
+
+    const existingNodeIds = new Set(graphData.nodes.map(n => n.id));
+    const existingLinkKeys = new Set(
+      graphData.links.map(l => `${l.source}\0${l.target}\0${l.type}`)
+    );
+    const newNodes: GraphNode[] = [];
+    const newLinks: GraphLink[] = [];
+
+    // Collect all imported functions, then batch-add up to EXPAND_BATCH new ones
+    let added = 0;
+    for (const imp of bin.imports) {
+      if (added >= EXPAND_BATCH) break;
+      const dllId = imp.dll.toLowerCase();
+      for (const funcName of imp.functions) {
+        if (added >= EXPAND_BATCH) break;
+        const funcId = `func:${funcName.toLowerCase()}`;
+        if (!existingNodeIds.has(funcId)) {
+          newNodes.push({ id: funcId, name: funcName, type: "function", val: 5, color: "#f59e0b" });
+          existingNodeIds.add(funcId);
+          added++;
+        }
+        const key = `${nodeId}\0${funcId}\0imports`;
+        if (!existingLinkKeys.has(key)) {
+          newLinks.push({ source: nodeId, target: funcId, type: "imports", label: dllId });
+          existingLinkKeys.add(key);
+        }
+      }
+    }
+
+    if (newNodes.length === 0 && newLinks.length === 0) return;
+
+    const merged: GraphData = {
+      nodes: [...graphData.nodes, ...newNodes],
+      links: [...graphData.links, ...newLinks],
+    };
+    set({ graphData: merged });
+  },
+
+  expandNodeExports: (nodeId: string) => {
+    const { binaries, graphData } = get();
+    if (!binaries.length) return;
+    ensureIndex(binaries);
+    const bin = lookupBinary(nodeId);
+    if (!bin || bin.exports.length === 0) return;
+
+    const existingNodeIds = new Set(graphData.nodes.map(n => n.id));
+    const existingLinkKeys = new Set(
+      graphData.links.map(l => `${l.source}\0${l.target}\0${l.type}`)
+    );
+    const newNodes: GraphNode[] = [];
+    const newLinks: GraphLink[] = [];
+
+    // Batch-add up to EXPAND_BATCH new function nodes per click
+    let added = 0;
+    for (const funcName of bin.exports) {
+      if (added >= EXPAND_BATCH) break;
+      const funcId = `func:${funcName.toLowerCase()}`;
+      if (!existingNodeIds.has(funcId)) {
+        newNodes.push({ id: funcId, name: funcName, type: "function", val: 5, color: "#f59e0b" });
+        existingNodeIds.add(funcId);
+        added++;
+      }
+      const key = `${nodeId}\0${funcId}\0exports`;
+      if (!existingLinkKeys.has(key)) {
+        newLinks.push({ source: nodeId, target: funcId, type: "exports", label: "exports" });
+        existingLinkKeys.add(key);
+      }
+    }
+
+    if (newNodes.length === 0 && newLinks.length === 0) return;
+
+    const merged: GraphData = {
+      nodes: [...graphData.nodes, ...newNodes],
+      links: [...graphData.links, ...newLinks],
+    };
+    set({ graphData: merged });
+  },
 }));
 
 export { PREBUILT_QUERIES };
