@@ -7,8 +7,9 @@ import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
 import { X, FileBox, ArrowDownToLine, ArrowUpFromLine, ExternalLink } from "lucide-react";
 
+
 export default function NodeDetail() {
-  const { selectedNode, setSelectedNode, binaries, runQuery, setCurrentQuery } = useWinGraphStore();
+  const { selectedNode, setSelectedNode, setDetailPanelOpen, binaries, runQuery, setCurrentQuery } = useWinGraphStore();
 
   if (!selectedNode) {
     return (
@@ -29,18 +30,18 @@ export default function NodeDetail() {
 
     return (
       <div className="h-full flex flex-col">
-        <div className="p-3 border-b border-border flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-amber-500 rotate-45 scale-75" />
-            <span className="font-mono text-sm font-semibold">{funcName}</span>
+        <div className="p-3 border-b border-border flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-3 h-3 shrink-0 bg-amber-500 rotate-45 scale-75" />
+            <span className="font-mono text-sm font-semibold truncate">{funcName}</span>
           </div>
-          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setSelectedNode(null)}>
+          <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setDetailPanelOpen(false)}>
             <X className="w-4 h-4" />
           </Button>
         </div>
 
-        <ScrollArea className="flex-1 p-3">
-          <div className="space-y-4">
+        <ScrollArea className="flex-1 min-h-0 overflow-hidden">
+          <div className="p-3 space-y-4 max-w-full overflow-hidden">
             <div>
               <Badge variant="outline" className="mb-2">Function</Badge>
             </div>
@@ -57,11 +58,12 @@ export default function NodeDetail() {
                       setCurrentQuery(`SHOW BINARY ${b.name}`);
                       runQuery(`SHOW BINARY ${b.name}`);
                     }}
-                    className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors"
+                    className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
+                    title={b.name}
                   >
                     <BinaryIcon type={b.type} />
-                    <span className="font-mono">{b.name}</span>
-                    <ExternalLink className="w-3 h-3 ml-auto opacity-30" />
+                    <span className="font-mono truncate">{b.name}</span>
+                    <ExternalLink className="w-3 h-3 ml-auto shrink-0 opacity-30" />
                   </button>
                 ))}
               </div>
@@ -81,11 +83,12 @@ export default function NodeDetail() {
                       setCurrentQuery(`SHOW BINARY ${b.name}`);
                       runQuery(`SHOW BINARY ${b.name}`);
                     }}
-                    className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors"
+                    className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
+                    title={b.name}
                   >
                     <BinaryIcon type={b.type} />
-                    <span className="font-mono">{b.name}</span>
-                    <ExternalLink className="w-3 h-3 ml-auto opacity-30" />
+                    <span className="font-mono truncate">{b.name}</span>
+                    <ExternalLink className="w-3 h-3 ml-auto shrink-0 opacity-30" />
                   </button>
                 ))}
               </div>
@@ -103,16 +106,17 @@ export default function NodeDetail() {
     const importers = binaries.filter(b => b.imports.some(i => i.dll.toLowerCase() === selectedNode));
     return (
       <div className="h-full flex flex-col">
-        <div className="p-3 border-b border-border flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 bg-blue-500 rounded-full" />
-            <span className="font-mono text-sm font-semibold">{selectedNode}</span>
+        <div className="p-3 border-b border-border flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-3 h-3 shrink-0 bg-blue-500 rounded-full" />
+            <span className="font-mono text-sm font-semibold truncate">{selectedNode}</span>
           </div>
-          <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setSelectedNode(null)}>
+          <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setDetailPanelOpen(false)}>
             <X className="w-4 h-4" />
           </Button>
         </div>
-        <ScrollArea className="flex-1 p-3">
+        <ScrollArea className="flex-1 min-h-0 overflow-hidden">
+          <div className="p-3 max-w-full overflow-hidden">
           <Badge variant="outline" className="mb-3">External DLL</Badge>
           <p className="text-xs text-muted-foreground mb-3">This DLL was not included in the analyzed data.</p>
           <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
@@ -128,16 +132,18 @@ export default function NodeDetail() {
                     setCurrentQuery(`SHOW BINARY ${b.name}`);
                     runQuery(`SHOW BINARY ${b.name}`);
                   }}
-                  className="flex items-center justify-between w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors"
+                  className="flex items-center justify-between w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0 gap-2"
+                  title={b.name}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <BinaryIcon type={b.type} />
-                    <span className="font-mono">{b.name}</span>
+                    <span className="font-mono truncate">{b.name}</span>
                   </div>
-                  <Badge variant="secondary" className="text-[10px] h-4">{imp?.functions.length || 0} funcs</Badge>
+                  <Badge variant="secondary" className="text-[10px] h-4 shrink-0">{imp?.functions.length || 0} funcs</Badge>
                 </button>
               );
             })}
+          </div>
           </div>
         </ScrollArea>
       </div>
@@ -149,19 +155,18 @@ export default function NodeDetail() {
 
   return (
     <div className="h-full flex flex-col">
-      <div className="p-3 border-b border-border flex items-center justify-between">
-        <div className="flex items-center gap-2">
+      <div className="p-3 border-b border-border flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <BinaryIcon type={binary.type} />
-          <span className="font-mono text-sm font-semibold">{binary.name}</span>
+          <span className="font-mono text-sm font-semibold truncate">{binary.name}</span>
         </div>
-        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={() => setSelectedNode(null)}>
+        <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setDetailPanelOpen(false)}>
           <X className="w-4 h-4" />
         </Button>
       </div>
 
-      <ScrollArea className="flex-1 p-3">
-        <div className="space-y-4">
-          {/* Metadata */}
+      <ScrollArea className="flex-1 min-h-0 overflow-hidden">
+        <div className="p-3 space-y-4 max-w-full overflow-hidden">
           <div className="flex flex-wrap gap-1.5">
             <Badge variant="outline">{binary.type.toUpperCase()}</Badge>
             <Badge variant="secondary">{binary.exports.length} exports</Badge>
@@ -207,7 +212,7 @@ export default function NodeDetail() {
               <ArrowDownToLine className="w-3 h-3" /> Imports ({binary.imports.length} DLLs)
             </h4>
             <div className="space-y-2">
-              {binary.imports.map((imp, i) => (
+              {[...binary.imports].sort((a, b) => a.dll.localeCompare(b.dll, undefined, { sensitivity: 'base' })).map((imp, i) => (
                 <ImportBlock key={i} dllName={imp.dll} functions={imp.functions} />
               ))}
               {binary.imports.length === 0 && (
@@ -223,8 +228,8 @@ export default function NodeDetail() {
             <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2 flex items-center gap-1.5">
               <ArrowUpFromLine className="w-3 h-3" /> Exports ({binary.exports.length})
             </h4>
-            <div className="space-y-0.5 max-h-64 overflow-y-auto">
-              {binary.exports.slice(0, 200).map((exp, i) => (
+            <div className="space-y-0.5">
+              {binary.exports.map((exp, i) => (
                 <button
                   key={i}
                   onClick={() => {
@@ -232,17 +237,15 @@ export default function NodeDetail() {
                     runQuery(`FIND FUNCTION ${exp}`);
                   }}
                   className="block w-full text-left p-1 px-2 rounded text-[11px] font-mono text-muted-foreground hover:bg-muted hover:text-foreground transition-colors truncate"
+                  title={exp}
                 >
                   {exp}
                 </button>
               ))}
-              {binary.exports.length > 200 && (
-                <p className="text-[10px] text-muted-foreground p-1">...and {binary.exports.length - 200} more</p>
-              )}
-              {binary.exports.length === 0 && (
-                <p className="text-xs text-muted-foreground italic">No exports</p>
-              )}
             </div>
+            {binary.exports.length === 0 && (
+              <p className="text-xs text-muted-foreground italic">No exports</p>
+            )}
           </div>
 
           <Separator className="bg-muted" />
@@ -261,11 +264,12 @@ export default function NodeDetail() {
                     setCurrentQuery(`SHOW BINARY ${b.name}`);
                     runQuery(`SHOW BINARY ${b.name}`);
                   }}
-                  className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors"
+                  className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
+                  title={b.name}
                 >
                   <BinaryIcon type={b.type} />
-                  <span className="font-mono">{b.name}</span>
-                  <ExternalLink className="w-3 h-3 ml-auto opacity-30" />
+                  <span className="font-mono truncate">{b.name}</span>
+                  <ExternalLink className="w-3 h-3 ml-auto shrink-0 opacity-30" />
                 </button>
               ))}
               {importers.length === 0 && (
@@ -305,17 +309,18 @@ function ImportBlock({ dllName, functions }: { dllName: string; functions: strin
           setCurrentQuery(`SHOW BINARY ${dllName}`);
           runQuery(`SHOW BINARY ${dllName}`);
         }}
-        className="flex items-center justify-between w-full p-2 text-xs hover:bg-muted transition-colors"
+        className="flex items-center justify-between w-full p-2 text-xs hover:bg-muted transition-colors min-w-0 gap-2"
+        title={dllName}
       >
-        <div className="flex items-center gap-2">
-          <div className="w-2.5 h-2.5 bg-blue-500 rounded-full" />
-          <span className="font-mono font-medium">{dllName}</span>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-2.5 h-2.5 shrink-0 bg-blue-500 rounded-full" />
+          <span className="font-mono font-medium truncate">{dllName}</span>
         </div>
-        <Badge variant="secondary" className="text-[10px] h-4">{functions.length}</Badge>
+        <Badge variant="secondary" className="text-[10px] h-4 shrink-0">{functions.length}</Badge>
       </button>
       {functions.length > 0 && (
-        <div className="border-t border-border p-1.5 max-h-32 overflow-y-auto">
-          {functions.slice(0, 50).map((f, i) => (
+        <div className="border-t border-border p-1.5">
+          {[...functions].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })).map((f, i) => (
             <button
               key={i}
               onClick={() => {
@@ -323,13 +328,11 @@ function ImportBlock({ dllName, functions }: { dllName: string; functions: strin
                 runQuery(`FIND FUNCTION ${f}`);
               }}
               className="block w-full text-left p-0.5 px-2 text-[10px] font-mono text-muted-foreground hover:text-foreground transition-colors truncate"
+              title={f}
             >
               {f}
             </button>
           ))}
-          {functions.length > 50 && (
-            <span className="text-[10px] text-muted-foreground px-2">+{functions.length - 50} more</span>
-          )}
         </div>
       )}
     </div>

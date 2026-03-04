@@ -105,25 +105,26 @@ export function executeQuery(query: string, binaries: WinBinary[]): QueryResult 
   if (q === "SHOW CIRCULAR") return queryCircular(binaries);
 
   // ── Parameterised queries (flexible prefix matching) ──
+  // Use q (uppercased) for prefix matching, but extract the argument from raw to preserve original casing
   // FIND FUNCTION <name>
   const funcMatch = q.match(/^FIND\s+FUNCTION\s+(.+)/);
-  if (funcMatch) return queryFindFunction(funcMatch[1].trim(), binaries);
+  if (funcMatch) return queryFindFunction(raw.slice(raw.length - funcMatch[1].length).trim(), binaries);
 
   // SHOW BINARY <name>
   const binMatch = q.match(/^SHOW\s+BINARY\s+(.+)/);
-  if (binMatch) return queryBinaryDeps(binMatch[1].trim(), binaries);
+  if (binMatch) return queryBinaryDeps(raw.slice(raw.length - binMatch[1].length).trim(), binaries);
 
   // SHOW IMPORTERS [OF] <name>  — "OF" is optional
   const impMatch = q.match(/^SHOW\s+IMPORTERS\s+(?:OF\s+)?(.+)/);
-  if (impMatch) return queryImportersOf(impMatch[1].trim(), binaries);
+  if (impMatch) return queryImportersOf(raw.slice(raw.length - impMatch[1].length).trim(), binaries);
 
   // FIND EXPORTERS [OF] <name>  — "OF" is optional
   const expMatch = q.match(/^FIND\s+EXPORTERS?\s+(?:OF\s+)?(.+)/);
-  if (expMatch) return queryExportersOf(expMatch[1].trim(), binaries);
+  if (expMatch) return queryExportersOf(raw.slice(raw.length - expMatch[1].length).trim(), binaries);
 
   // SHOW CHAIN <name>
   const chainMatch = q.match(/^SHOW\s+CHAIN\s+(.+)/);
-  if (chainMatch) return queryChain(chainMatch[1].trim(), binaries);
+  if (chainMatch) return queryChain(raw.slice(raw.length - chainMatch[1].length).trim(), binaries);
 
   // ── Incomplete parameterised queries (no argument provided) ──
   if (/^FIND\s+(FUNCTION|EXPORTERS?)\s*$/.test(q))
@@ -139,184 +140,154 @@ function emptyResult(query: string, hint: string): QueryResult {
   return { query, graphData: { nodes: [], links: [] }, summary: hint, count: 0 };
 }
 
-// ─── Individual query implementations ─────────────────────────────────────────
+// ─── Indexes (built once per dataset, shared across queries) ──────────────────
 
-function queryAllBinaries(binaries: WinBinary[]): QueryResult {
-  const nodes: GraphNode[] = [];
-  const links: GraphLink[] = [];
-  const nodeSet = new Set<string>();
-  const FUNCS_PER_IMPORT = 2;
+let _indexedBinaries: WinBinary[] | null = null;
+let _binaryMap: Map<string, WinBinary>;              // id → binary
+let _dllImportersMap: Map<string, { bin: WinBinary; imp: { dll: string; functions: string[] } }[]>;
 
-  // Cap at 80 binaries with most imports to keep the graph usable
-  const sorted = [...binaries].sort((a, b) => b.imports.length - a.imports.length).slice(0, 80);
-
-  for (const bin of sorted) {
-    if (!nodeSet.has(bin.id)) {
-      nodeSet.add(bin.id);
-      nodes.push(makeBinaryNode(bin));
-    }
-    // Only show first 4 imports per binary to limit edge count
-    for (const imp of bin.imports.slice(0, 4)) {
-      const dllId = imp.dll.toLowerCase();
-      if (!nodeSet.has(dllId)) {
-        nodeSet.add(dllId);
-        const target = binaries.find(b => b.id === dllId);
-        nodes.push(target ? makeBinaryNode(target) : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
-      }
-
-      // Function nodes as intermediaries: DLL →(exports)→ func →(imports)→ binary
-      const shownFuncs = imp.functions.slice(0, FUNCS_PER_IMPORT);
-      for (const funcName of shownFuncs) {
-        const funcId = `func:${funcName.toLowerCase()}`;
-        if (!nodeSet.has(funcId)) {
-          nodeSet.add(funcId);
-          nodes.push({ id: funcId, name: funcName, type: "function", val: 2, color: "#f59e0b" });
-        }
-        links.push({ source: dllId, target: funcId, type: "exports", label: "from" });
-        links.push({ source: funcId, target: bin.id, type: "imports", label: "calls" });
-      }
-
-      if (imp.functions.length > FUNCS_PER_IMPORT) {
-        links.push({ source: dllId, target: bin.id, type: "imports", label: `+${imp.functions.length - FUNCS_PER_IMPORT} more` });
-      }
-    }
-  }
-
-  const funcCount = nodes.filter(n => n.type === "function").length;
-  return { query: "SHOW ALL BINARIES", graphData: { nodes, links }, summary: `Showing ${sorted.length} of ${binaries.length} binaries, ${funcCount} functions, ${links.length} edges`, count: sorted.length };
-}
-
-function queryMostImported(binaries: WinBinary[]): QueryResult {
-  const importCount = new Map<string, number>();
+function ensureIndex(binaries: WinBinary[]) {
+  if (_indexedBinaries === binaries) return;
+  _indexedBinaries = binaries;
+  _binaryMap = new Map(binaries.map(b => [b.id, b]));
+  _dllImportersMap = new Map();
   for (const bin of binaries) {
     for (const imp of bin.imports) {
       const dllId = imp.dll.toLowerCase();
-      importCount.set(dllId, (importCount.get(dllId) || 0) + 1);
+      let list = _dllImportersMap.get(dllId);
+      if (!list) { list = []; _dllImportersMap.set(dllId, list); }
+      list.push({ bin, imp });
     }
   }
+}
 
-  // Show top 10 DLLs as hub nodes, and only up to 5 sample importers each
-  const sorted = [...importCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+function lookupBinary(id: string): WinBinary | undefined {
+  return _binaryMap.get(id);
+}
+
+// ─── Individual query implementations ─────────────────────────────────────────
+
+// Helper: add a binary node only once
+function addBinaryNode(nodeSet: Set<string>, nodes: GraphNode[], bin: WinBinary) {
+  if (nodeSet.has(bin.id)) return;
+  nodeSet.add(bin.id);
+  nodes.push(makeBinaryNode(bin));
+}
+
+function addDllNode(nodeSet: Set<string>, nodes: GraphNode[], dllId: string, dllName: string, binaries?: WinBinary[]) {
+  if (nodeSet.has(dllId)) return;
+  nodeSet.add(dllId);
+  const target = lookupBinary(dllId);
+  nodes.push(target ? makeBinaryNode(target) : { id: dllId, name: dllName, type: "binary", binaryType: "dll", val: 3 });
+}
+
+// Deduplicate links with a Set key
+function linkKey(src: string, tgt: string, type: string) { return `${src}\0${tgt}\0${type}`; }
+
+function queryAllBinaries(binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
-  const MAX_IMPORTERS_PER_DLL = 5;
+  const linkSet = new Set<string>();
 
-  for (const [dllId, count] of sorted) {
-    if (!nodeSet.has(dllId)) {
-      nodeSet.add(dllId);
-      const bin = binaries.find(b => b.id === dllId);
-      nodes.push(bin ? { ...makeBinaryNode(bin), val: count * 3 } : { id: dllId, name: dllId, type: "binary", binaryType: "dll", val: count * 3 });
-    }
-
-    // find who imports this — limited to keep the graph clean
-    let importerCount = 0;
-    for (const bin of binaries) {
-      if (importerCount >= MAX_IMPORTERS_PER_DLL) break;
-      const imp = bin.imports.find(i => i.dll.toLowerCase() === dllId);
-      if (imp) {
-        if (!nodeSet.has(bin.id)) {
-          nodeSet.add(bin.id);
-          nodes.push(makeBinaryNode(bin));
-        }
+  for (const bin of binaries) {
+    addBinaryNode(nodeSet, nodes, bin);
+    for (const imp of bin.imports) {
+      const dllId = imp.dll.toLowerCase();
+      addDllNode(nodeSet, nodes, dllId, imp.dll);
+      const key = linkKey(dllId, bin.id, "imports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
         links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
-        importerCount++;
       }
     }
   }
 
-  return { query: "SHOW MOST IMPORTED", graphData: { nodes, links }, summary: `Top ${sorted.length} most imported DLLs. #1: ${sorted[0]?.[0] || "N/A"} (${sorted[0]?.[1] || 0} importers)`, count: sorted.length };
+  return { query: "SHOW ALL BINARIES", graphData: { nodes, links }, summary: `${binaries.length} binaries, ${links.length} edges`, count: binaries.length };
+}
+
+function queryMostImported(binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
+  const sorted = [..._dllImportersMap.entries()]
+    .map(([dllId, importers]) => ({ dllId, count: importers.length, importers }))
+    .sort((a, b) => b.count - a.count);
+
+  const nodes: GraphNode[] = [];
+  const links: GraphLink[] = [];
+  const nodeSet = new Set<string>();
+
+  for (const { dllId, count, importers } of sorted) {
+    addDllNode(nodeSet, nodes, dllId, dllId);
+    // Boost val for hub DLLs
+    const dllNode = nodes.find(n => n.id === dllId);
+    if (dllNode) dllNode.val = count * 3;
+
+    for (const { bin, imp } of importers) {
+      addBinaryNode(nodeSet, nodes, bin);
+      links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
+    }
+  }
+
+  return { query: "SHOW MOST IMPORTED", graphData: { nodes, links }, summary: `${sorted.length} imported DLLs. #1: ${sorted[0]?.dllId || "N/A"} (${sorted[0]?.count || 0} importers)`, count: sorted.length };
 }
 
 function queryMostExports(binaries: WinBinary[]): QueryResult {
-  const sorted = [...binaries].filter(b => b.exports.length > 0).sort((a, b) => b.exports.length - a.exports.length).slice(0, 20);
+  ensureIndex(binaries);
+  const sorted = [...binaries].filter(b => b.exports.length > 0).sort((a, b) => b.exports.length - a.exports.length);
   const nodes: GraphNode[] = sorted.map(b => ({ ...makeBinaryNode(b), val: b.exports.length / 10 + 3 }));
   return { query: "SHOW MOST EXPORTS", graphData: { nodes, links: [] }, summary: `Top ${sorted.length} binaries by export count. Leader: ${sorted[0]?.name || "N/A"} (${sorted[0]?.exports.length || 0} exports)`, count: sorted.length };
 }
 
 function queryExeImports(binaries: WinBinary[]): QueryResult {
-  const exes = binaries.filter(b => b.type === "exe").slice(0, 15); // Cap EXEs shown
+  ensureIndex(binaries);
+  const exes = binaries.filter(b => b.type === "exe");
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
-  const FUNCS_PER_IMPORT = 2; // Show up to N function nodes per import relationship
+  const linkSet = new Set<string>();
 
   for (const exe of exes) {
-    if (!nodeSet.has(exe.id)) {
-      nodeSet.add(exe.id);
-      nodes.push(makeBinaryNode(exe));
-    }
-    // Limit to top 6 imports per EXE
-    const topImports = exe.imports.slice(0, 6);
-    for (const imp of topImports) {
+    addBinaryNode(nodeSet, nodes, exe);
+    for (const imp of exe.imports) {
       const dllId = imp.dll.toLowerCase();
-      if (!nodeSet.has(dllId)) {
-        nodeSet.add(dllId);
-        const target = binaries.find(b => b.id === dllId);
-        nodes.push(target ? makeBinaryNode(target) : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
-      }
-
-      // Create function nodes as intermediaries: DLL →(exports)→ func →(imports)→ EXE
-      const shownFuncs = imp.functions.slice(0, FUNCS_PER_IMPORT);
-      for (const funcName of shownFuncs) {
-        const funcId = `func:${funcName.toLowerCase()}`;
-        if (!nodeSet.has(funcId)) {
-          nodeSet.add(funcId);
-          nodes.push({ id: funcId, name: funcName, type: "function", val: 2, color: "#f59e0b" });
-        }
-        links.push({ source: dllId, target: funcId, type: "exports", label: "from" });
-        links.push({ source: funcId, target: exe.id, type: "imports", label: "calls" });
-      }
-
-      // If there are more functions beyond the shown ones, keep a direct edge as summary
-      if (imp.functions.length > FUNCS_PER_IMPORT) {
-        links.push({ source: dllId, target: exe.id, type: "imports", label: `+${imp.functions.length - FUNCS_PER_IMPORT} more` });
+      addDllNode(nodeSet, nodes, dllId, imp.dll);
+      const key = linkKey(dllId, exe.id, "imports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
+        links.push({ source: dllId, target: exe.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
       }
     }
   }
 
-  const totalExes = binaries.filter(b => b.type === "exe").length;
-  const funcCount = nodes.filter(n => n.type === "function").length;
-  return { query: "SHOW EXE IMPORTS", graphData: { nodes, links }, summary: `${exes.length}${totalExes > 15 ? ` of ${totalExes}` : ""} executables, ${funcCount} functions, ${links.length} edges`, count: exes.length };
+  return { query: "SHOW EXE IMPORTS", graphData: { nodes, links }, summary: `${exes.length} executables, ${links.length} edges`, count: exes.length };
 }
 
 function querySharedImports(binaries: WinBinary[]): QueryResult {
-  const importCount = new Map<string, string[]>();
-  for (const bin of binaries) {
-    for (const imp of bin.imports) {
-      const dllId = imp.dll.toLowerCase();
-      if (!importCount.has(dllId)) importCount.set(dllId, []);
-      importCount.get(dllId)!.push(bin.id);
-    }
-  }
+  ensureIndex(binaries);
+  const shared = [..._dllImportersMap.entries()]
+    .filter(([, importers]) => importers.length > 1)
+    .sort((a, b) => b[1].length - a[1].length);
 
-  const shared = [...importCount.entries()].filter(([, importers]) => importers.length > 1).sort((a, b) => b[1].length - a[1].length);
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
-  const MAX_IMPORTERS = 5;
 
-  for (const [dllId, importers] of shared.slice(0, 10)) {
-    if (!nodeSet.has(dllId)) {
-      nodeSet.add(dllId);
-      const bin = binaries.find(b => b.id === dllId);
-      nodes.push(bin ? { ...makeBinaryNode(bin), val: importers.length * 3 } : { id: dllId, name: dllId, type: "binary", binaryType: "dll", val: importers.length * 3 });
-    }
-    // Only show a sample of importers per DLL
-    for (const importerId of importers.slice(0, MAX_IMPORTERS)) {
-      if (!nodeSet.has(importerId)) {
-        nodeSet.add(importerId);
-        const bin = binaries.find(b => b.id === importerId);
-        if (bin) nodes.push(makeBinaryNode(bin));
-      }
-      links.push({ source: dllId, target: importerId, type: "imports" });
+  for (const [dllId, importers] of shared) {
+    addDllNode(nodeSet, nodes, dllId, dllId);
+    const dllNode = nodes.find(n => n.id === dllId);
+    if (dllNode) dllNode.val = importers.length * 3;
+    for (const { bin } of importers) {
+      addBinaryNode(nodeSet, nodes, bin);
+      links.push({ source: dllId, target: bin.id, type: "imports" });
     }
   }
 
-  return { query: "SHOW SHARED IMPORTS", graphData: { nodes, links }, summary: `Top ${Math.min(shared.length, 10)} of ${shared.length} shared DLLs (showing ${MAX_IMPORTERS} importers each)`, count: shared.length };
+  return { query: "SHOW SHARED IMPORTS", graphData: { nodes, links }, summary: `${shared.length} shared DLLs with all importers`, count: shared.length };
 }
 
 function queryIsolated(binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const imported = new Set<string>();
   for (const bin of binaries) {
     for (const imp of bin.imports) {
@@ -329,6 +300,7 @@ function queryIsolated(binaries: WinBinary[]): QueryResult {
 }
 
 function queryCircular(binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
@@ -380,70 +352,51 @@ function queryCircular(binaries: WinBinary[]): QueryResult {
 }
 
 function queryFindFunction(funcName: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const term = funcName.toLowerCase();
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
 
-  // Function node in the center — use the original casing for display
   const funcNodeId = `func:${term}`;
   nodes.push({ id: funcNodeId, name: funcName, type: "function", val: 10, color: "#f59e0b" });
   nodeSet.add(funcNodeId);
 
-  // Find binaries that export this function (show up to 30)
-  // Arrow: DLL → function ("DLL provides/exports the function")
   let exporterCount = 0;
   for (const bin of binaries) {
-    const matchingExports = bin.exports.filter(e => e.toLowerCase().includes(term));
-    if (matchingExports.length > 0 && exporterCount < 30) {
+    if (bin.exports.some(e => e.toLowerCase().includes(term))) {
       exporterCount++;
-      if (!nodeSet.has(bin.id)) {
-        nodeSet.add(bin.id);
-        nodes.push(makeBinaryNode(bin));
-      }
+      addBinaryNode(nodeSet, nodes, bin);
       links.push({ source: bin.id, target: funcNodeId, type: "exports", label: "exports" });
     }
   }
 
-  // Find binaries that import this function (show up to 50)
-  // Arrow: function → binary ("function consumed by binary"), DLL → function ("DLL provides function")
   let importerCount = 0;
   for (const bin of binaries) {
     for (const imp of bin.imports) {
-      const matchingFuncs = imp.functions.filter(f => f.toLowerCase().includes(term));
-      if (matchingFuncs.length > 0) {
+      if (imp.functions.some(f => f.toLowerCase().includes(term))) {
         importerCount++;
-        if (nodes.length < 80) { // keep graph manageable
-          if (!nodeSet.has(bin.id)) {
-            nodeSet.add(bin.id);
-            nodes.push(makeBinaryNode(bin));
-          }
-          // Also show which DLL they import it from
-          const dllId = imp.dll.toLowerCase();
-          if (!nodeSet.has(dllId)) {
-            nodeSet.add(dllId);
-            const dllBin = binaries.find(b => b.id === dllId);
-            nodes.push(dllBin ? makeBinaryNode(dllBin) : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
-          }
-          links.push({ source: funcNodeId, target: bin.id, type: "imports", label: "calls" });
-          links.push({ source: dllId, target: funcNodeId, type: "exports", label: "from" });
-        }
-        break; // one match per binary is enough
+        addBinaryNode(nodeSet, nodes, bin);
+        const dllId = imp.dll.toLowerCase();
+        addDllNode(nodeSet, nodes, dllId, imp.dll);
+        links.push({ source: funcNodeId, target: bin.id, type: "imports", label: "calls" });
+        links.push({ source: dllId, target: funcNodeId, type: "exports", label: "from" });
+        break;
       }
     }
   }
 
   const totalRefs = exporterCount + importerCount;
-  const shownRefs = nodes.length - 1; // minus the function node itself
   return {
     query: `FIND FUNCTION ${funcName}`,
     graphData: { nodes, links },
-    summary: `"${funcName}": ${exporterCount} exporters, ${importerCount} importers${shownRefs < totalRefs ? ` (showing ${shownRefs})` : ""}`,
+    summary: `"${funcName}": ${exporterCount} exporters, ${importerCount} importers`,
     count: totalRefs,
   };
 }
 
 function queryBinaryDeps(name: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const term = name.toLowerCase();
   const bin = binaries.find(b => b.id === term || b.name.toLowerCase() === term || b.name.toLowerCase().includes(term));
   if (!bin) return { query: `SHOW BINARY ${name}`, graphData: { nodes: [], links: [] }, summary: `Binary "${name}" not found`, count: 0 };
@@ -452,33 +405,24 @@ function queryBinaryDeps(name: string, binaries: WinBinary[]): QueryResult {
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>([bin.id]);
 
-  // Show its imports — arrows flow from DLL to this binary
   for (const imp of bin.imports) {
     const dllId = imp.dll.toLowerCase();
-    if (!nodeSet.has(dllId)) {
-      nodeSet.add(dllId);
-      const target = binaries.find(b => b.id === dllId);
-      nodes.push(target ? makeBinaryNode(target) : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
-    }
+    addDllNode(nodeSet, nodes, dllId, imp.dll);
     links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
   }
 
-  // Show who imports this binary — arrows flow from this binary to importers
-  for (const other of binaries) {
-    const imp = other.imports.find(i => i.dll.toLowerCase() === bin.id);
-    if (imp) {
-      if (!nodeSet.has(other.id)) {
-        nodeSet.add(other.id);
-        nodes.push(makeBinaryNode(other));
-      }
-      links.push({ source: bin.id, target: other.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
-    }
+  // Who imports this binary?
+  const importers = _dllImportersMap.get(bin.id) || [];
+  for (const { bin: other, imp } of importers) {
+    addBinaryNode(nodeSet, nodes, other);
+    links.push({ source: bin.id, target: other.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
   }
 
-  return { query: `SHOW BINARY ${name}`, graphData: { nodes, links }, summary: `${bin.name}: ${bin.imports.length} imports, ${bin.exports.length} exports, imported by ${links.length - bin.imports.length} binaries`, count: nodes.length };
+  return { query: `SHOW BINARY ${name}`, graphData: { nodes, links }, summary: `${bin.name}: ${bin.imports.length} imports, ${bin.exports.length} exports, imported by ${importers.length} binaries`, count: nodes.length };
 }
 
 function queryImportersOf(dllName: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const term = dllName.toLowerCase();
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
@@ -490,25 +434,17 @@ function queryImportersOf(dllName: string, binaries: WinBinary[]): QueryResult {
   nodes.push(dll ? { ...makeBinaryNode(dll), val: 10 } : { id: dllId, name: dllNodeName, type: "binary", binaryType: "dll", val: 10 });
   nodeSet.add(dllId);
 
-  let totalImporters = 0;
-  for (const bin of binaries) {
-    const imp = bin.imports.find(i => i.dll.toLowerCase() === dllId || i.dll.toLowerCase().includes(term));
-    if (imp) {
-      totalImporters++;
-      if (nodes.length < 31) { // Show up to 30 importers
-        if (!nodeSet.has(bin.id)) {
-          nodeSet.add(bin.id);
-          nodes.push(makeBinaryNode(bin));
-        }
-        links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
-      }
-    }
+  const importers = _dllImportersMap.get(dllId) || [];
+  for (const { bin, imp } of importers) {
+    addBinaryNode(nodeSet, nodes, bin);
+    links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
   }
 
-  return { query: `SHOW IMPORTERS OF ${dllName}`, graphData: { nodes, links }, summary: `${links.length}${totalImporters > links.length ? ` of ${totalImporters}` : ""} binaries import ${dllNodeName}`, count: totalImporters };
+  return { query: `SHOW IMPORTERS OF ${dllName}`, graphData: { nodes, links }, summary: `${importers.length} binaries import ${dllNodeName}`, count: importers.length };
 }
 
 function queryExportersOf(funcName: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const term = funcName.toLowerCase();
   const funcNodeId = `func:${term}`;
   const nodes: GraphNode[] = [{ id: funcNodeId, name: funcName, type: "function", val: 8, color: "#f59e0b" }];
@@ -529,6 +465,7 @@ function queryExportersOf(funcName: string, binaries: WinBinary[]): QueryResult 
 }
 
 function queryChain(name: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const term = name.toLowerCase();
   const start = binaries.find(b => b.id === term || b.name.toLowerCase().includes(term));
   if (!start) return { query: `SHOW CHAIN ${name}`, graphData: { nodes: [], links: [] }, summary: `Binary "${name}" not found`, count: 0 };
@@ -537,37 +474,40 @@ function queryChain(name: string, binaries: WinBinary[]): QueryResult {
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
   const visited = new Set<string>();
+  const linkSet = new Set<string>();
 
   function walk(bin: WinBinary, depth: number) {
-    if (visited.has(bin.id) || depth > 3) return;
+    if (visited.has(bin.id)) return;
     visited.add(bin.id);
     if (!nodeSet.has(bin.id)) {
       nodeSet.add(bin.id);
       nodes.push({ ...makeBinaryNode(bin), val: Math.max(10 - depth * 2, 3) });
     }
-    // Limit imports at each depth level to keep graph manageable
-    const maxPerLevel = depth === 0 ? 10 : depth === 1 ? 6 : 3;
-    for (const imp of bin.imports.slice(0, maxPerLevel)) {
+    for (const imp of bin.imports) {
       const dllId = imp.dll.toLowerCase();
-      const target = binaries.find(b => b.id === dllId);
+      const target = lookupBinary(dllId);
       if (!nodeSet.has(dllId)) {
         nodeSet.add(dllId);
         nodes.push(target ? { ...makeBinaryNode(target), val: Math.max(10 - (depth + 1) * 2, 3) } : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
       }
-      links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions });
+      const key = linkKey(dllId, bin.id, "imports");
+      if (!linkSet.has(key)) {
+        linkSet.add(key);
+        links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions });
+      }
       if (target) walk(target, depth + 1);
     }
   }
 
   walk(start, 0);
-  return { query: `SHOW CHAIN ${name}`, graphData: { nodes, links }, summary: `Dependency chain for ${start.name}: ${nodes.length} binaries, ${links.length} relationships (depth ≤ 4)`, count: nodes.length };
+  return { query: `SHOW CHAIN ${name}`, graphData: { nodes, links }, summary: `Full dependency chain for ${start.name}: ${nodes.length} binaries, ${links.length} relationships`, count: nodes.length };
 }
 
 function querySearch(term: string, binaries: WinBinary[]): QueryResult {
+  ensureIndex(binaries);
   const t = term.toLowerCase();
 
-  // ── Check if the term matches any function names (import or export) ──
-  // If so, treat it as a function search with the central function node
+  // Check if the term matches any function names
   let isFunctionHit = false;
   for (const bin of binaries) {
     if (bin.exports.some(e => e.toLowerCase().includes(t))) { isFunctionHit = true; break; }
@@ -577,44 +517,27 @@ function querySearch(term: string, binaries: WinBinary[]): QueryResult {
     if (isFunctionHit) break;
   }
 
-  // If the term matches function names, delegate to the full function search
-  if (isFunctionHit) {
-    return queryFindFunction(term, binaries);
-  }
+  if (isFunctionHit) return queryFindFunction(term, binaries);
 
-  // ── Otherwise search binary names with their import graph ──
   const nodes: GraphNode[] = [];
   const links: GraphLink[] = [];
   const nodeSet = new Set<string>();
 
   for (const bin of binaries) {
     if (bin.name.toLowerCase().includes(t) || bin.id.includes(t)) {
-      if (!nodeSet.has(bin.id)) {
-        nodeSet.add(bin.id);
-        nodes.push(makeBinaryNode(bin));
-      }
+      addBinaryNode(nodeSet, nodes, bin);
 
-      // Show top imports for each matched binary — arrows from DLL to binary
-      for (const imp of bin.imports.slice(0, 6)) {
+      for (const imp of bin.imports) {
         const dllId = imp.dll.toLowerCase();
-        if (!nodeSet.has(dllId)) {
-          nodeSet.add(dllId);
-          const target = binaries.find(b => b.id === dllId);
-          nodes.push(target ? makeBinaryNode(target) : { id: dllId, name: imp.dll, type: "binary", binaryType: "dll", val: 3 });
-        }
+        addDllNode(nodeSet, nodes, dllId, imp.dll);
         links.push({ source: dllId, target: bin.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
       }
 
-      // Show who imports this binary — arrows from this binary to importers
-      for (const other of binaries) {
-        const dep = other.imports.find(i => i.dll.toLowerCase() === bin.id);
-        if (dep) {
-          if (!nodeSet.has(other.id)) {
-            nodeSet.add(other.id);
-            nodes.push(makeBinaryNode(other));
-          }
-          links.push({ source: bin.id, target: other.id, type: "imports", functions: dep.functions, label: `${dep.functions.length} funcs` });
-        }
+      // Who imports this binary?
+      const importers = _dllImportersMap.get(bin.id) || [];
+      for (const { bin: other, imp } of importers) {
+        addBinaryNode(nodeSet, nodes, other);
+        links.push({ source: bin.id, target: other.id, type: "imports", functions: imp.functions, label: `${imp.functions.length} funcs` });
       }
     }
   }

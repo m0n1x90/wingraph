@@ -1,30 +1,70 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useWinGraphStore } from "@/lib/store";
 import { getNodeColor } from "@/lib/query-engine";
 import { GraphNode } from "@/lib/types";
-import { useCallback, useRef, useEffect, useState } from "react";
-import { Locate, ZoomIn, ZoomOut } from "lucide-react";
-import * as d3 from "d3-force";
+import { useRef, useEffect, useState, useCallback } from "react";
+import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose } from "lucide-react";
+import * as d3 from "d3";
 
-const ForceGraph2D = dynamic(() => import("react-force-graph-2d"), { ssr: false });
+// ── Simulation types ──────────────────────────────────────────────────────────
 
-// ── BloodHound-style icon paths (simplified outlines) ────────────────────────
+interface SimNode extends d3.SimulationNodeDatum {
+  id: string;
+  name: string;
+  type: "binary" | "function";
+  binaryType?: "exe" | "dll" | "sys" | "ocx" | "other";
+  val?: number;
+  color?: string;
+  exports?: number;
+  imports?: number;
+  clusterId: number;
+  x: number;
+  y: number;
+  fx?: number | null;
+  fy?: number | null;
+}
+
+interface SimLink extends d3.SimulationLinkDatum<SimNode> {
+  type: "imports" | "exports";
+  functions?: string[];
+  label?: string;
+}
+
+// ── LOD icon drawing ─────────────────────────────────────────────────────────
+// At low zoom we draw simple circles; full icons only when zoom is high enough.
+
+function drawNodeSimple(
+  ctx: CanvasRenderingContext2D,
+  node: SimNode,
+  color: string,
+  sz: number,
+) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  if (node.type === "function") {
+    // Small diamond
+    ctx.moveTo(node.x, node.y - sz);
+    ctx.lineTo(node.x + sz, node.y);
+    ctx.lineTo(node.x, node.y + sz);
+    ctx.lineTo(node.x - sz, node.y);
+    ctx.closePath();
+  } else {
+    ctx.arc(node.x, node.y, sz, 0, Math.PI * 2);
+  }
+  ctx.fill();
+}
 
 function drawComputerIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
   const s = size;
-  // Monitor body
   ctx.beginPath();
   ctx.roundRect(x - s, y - s * 0.7, s * 2, s * 1.3, s * 0.15);
   ctx.fill();
   ctx.stroke();
-  // Screen inner
   ctx.fillStyle = "rgba(255,255,255,0.35)";
   ctx.beginPath();
   ctx.roundRect(x - s * 0.82, y - s * 0.55, s * 1.64, s * 0.95, s * 0.08);
   ctx.fill();
-  // Stand
   ctx.beginPath();
   ctx.moveTo(x - s * 0.3, y + s * 0.6);
   ctx.lineTo(x + s * 0.3, y + s * 0.6);
@@ -33,7 +73,6 @@ function drawComputerIcon(ctx: CanvasRenderingContext2D, x: number, y: number, s
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // Base
   ctx.beginPath();
   ctx.roundRect(x - s * 0.5, y + s * 0.85, s * 1, s * 0.15, s * 0.05);
   ctx.fill();
@@ -42,11 +81,10 @@ function drawComputerIcon(ctx: CanvasRenderingContext2D, x: number, y: number, s
 
 function drawDllIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
   const s = size;
-  // Gear/cog shape
   const teeth = 8;
   const outerR = s;
-  const innerR = s * 0.65;
   const toothDepth = s * 0.25;
+  const innerR = s * 0.65;
   ctx.beginPath();
   for (let i = 0; i < teeth; i++) {
     const angle1 = (i / teeth) * Math.PI * 2 - Math.PI / 2;
@@ -65,7 +103,6 @@ function drawDllIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: 
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // Inner hole
   ctx.beginPath();
   ctx.arc(x, y, innerR * 0.45, 0, Math.PI * 2);
   ctx.fillStyle = "rgba(255,255,255,0.5)";
@@ -74,35 +111,27 @@ function drawDllIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: 
 
 function drawDriverIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
   const s = size;
-  // Chip / circuit shape
   ctx.beginPath();
   ctx.roundRect(x - s * 0.65, y - s * 0.65, s * 1.3, s * 1.3, s * 0.12);
   ctx.fill();
   ctx.stroke();
-  // Inner square
   ctx.fillStyle = "rgba(255,255,255,0.3)";
   ctx.beginPath();
   ctx.roundRect(x - s * 0.4, y - s * 0.4, s * 0.8, s * 0.8, s * 0.06);
   ctx.fill();
-  // Pins
   const pinCount = 3;
   ctx.fillStyle = "rgba(0,0,0,0.15)";
   for (let i = 0; i < pinCount; i++) {
     const offset = (i - 1) * s * 0.4;
-    // Top pins
     ctx.fillRect(x + offset - s * 0.06, y - s * 0.9, s * 0.12, s * 0.28);
-    // Bottom pins
     ctx.fillRect(x + offset - s * 0.06, y + s * 0.62, s * 0.12, s * 0.28);
-    // Left pins
     ctx.fillRect(x - s * 0.9, y + offset - s * 0.06, s * 0.28, s * 0.12);
-    // Right pins
     ctx.fillRect(x + s * 0.62, y + offset - s * 0.06, s * 0.28, s * 0.12);
   }
 }
 
 function drawFunctionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
   const s = size;
-  // Diamond
   ctx.beginPath();
   ctx.moveTo(x, y - s);
   ctx.lineTo(x + s, y);
@@ -111,7 +140,6 @@ function drawFunctionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, s
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
-  // f(x) text
   ctx.fillStyle = "rgba(255,255,255,0.8)";
   ctx.font = `bold ${s * 0.7}px monospace`;
   ctx.textAlign = "center";
@@ -119,254 +147,943 @@ function drawFunctionIcon(ctx: CanvasRenderingContext2D, x: number, y: number, s
   ctx.fillText("f", x, y);
 }
 
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+const NODE_BASE_SIZE = 14;
+const FUNC_NODE_SIZE = 7;
+
+// ── Cluster colours (translucent bubble fills) ────────────────────────────────
+
+const CLUSTER_PALETTE = [
+  "rgba(59,130,246,0.07)",   // blue
+  "rgba(239,68,68,0.07)",    // red
+  "rgba(139,92,246,0.07)",   // violet
+  "rgba(16,185,129,0.07)",   // emerald
+  "rgba(245,158,11,0.07)",   // amber
+  "rgba(236,72,153,0.07)",   // pink
+  "rgba(14,165,233,0.07)",   // sky
+  "rgba(168,85,247,0.07)",   // purple
+  "rgba(34,197,94,0.07)",    // green
+  "rgba(234,88,12,0.07)",    // orange
+];
+const CLUSTER_STROKE_PALETTE = [
+  "rgba(59,130,246,0.18)",
+  "rgba(239,68,68,0.18)",
+  "rgba(139,92,246,0.18)",
+  "rgba(16,185,129,0.18)",
+  "rgba(245,158,11,0.18)",
+  "rgba(236,72,153,0.18)",
+  "rgba(14,165,233,0.18)",
+  "rgba(168,85,247,0.18)",
+  "rgba(34,197,94,0.18)",
+  "rgba(234,88,12,0.18)",
+];
+
+// ── Cluster detection via Union-Find ──────────────────────────────────────────
+
+interface ClusterInfo {
+  id: number;
+  cx: number;
+  cy: number;
+  radius: number;
+  nodeCount: number;
+  fill: string;
+  stroke: string;
+}
+
+function computeClusters(
+  nodes: SimNode[],
+  links: { source: string; target: string }[]
+): Map<string, number> {
+  const parent = new Map<string, string>();
+  const rank = new Map<string, number>();
+
+  const find = (x: string): string => {
+    let r = x;
+    while (parent.get(r) !== r) r = parent.get(r)!;
+    let c = x;
+    while (c !== r) {
+      const p = parent.get(c)!;
+      parent.set(c, r);
+      c = p;
+    }
+    return r;
+  };
+
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb) return;
+    const ka = rank.get(ra) || 0;
+    const kb = rank.get(rb) || 0;
+    if (ka < kb) parent.set(ra, rb);
+    else if (ka > kb) parent.set(rb, ra);
+    else {
+      parent.set(rb, ra);
+      rank.set(ra, ka + 1);
+    }
+  };
+
+  for (const n of nodes) {
+    parent.set(n.id, n.id);
+    rank.set(n.id, 0);
+  }
+  for (const l of links) union(l.source, l.target);
+
+  // Map roots → sequential cluster ids, sorted by size (largest first)
+  const rootToMembers = new Map<string, string[]>();
+  for (const n of nodes) {
+    const r = find(n.id);
+    if (!rootToMembers.has(r)) rootToMembers.set(r, []);
+    rootToMembers.get(r)!.push(n.id);
+  }
+  const sorted = [...rootToMembers.entries()].sort(
+    (a, b) => b[1].length - a[1].length
+  );
+
+  const mapping = new Map<string, number>();
+  sorted.forEach(([, members], idx) => {
+    for (const id of members) mapping.set(id, idx);
+  });
+  return mapping;
+}
+
+// ── Component ─────────────────────────────────────────────────────────────────
+
 export default function GraphView() {
-  const { graphData, setSelectedNode, selectedNode } = useWinGraphStore();
-  const fgRef = useRef<any>(null); // eslint-disable-line @typescript-eslint/no-explicit-any
+  const { graphData, setSelectedNode, selectedNode, fullGraphData, canExpand, expandGraph, showAll, visibleCount } = useWinGraphStore();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  // Stable refs for draw / interaction closures (avoid stale closures)
+  const simulationRef = useRef<d3.Simulation<SimNode, SimLink> | null>(null);
+  const transformRef = useRef<d3.ZoomTransform>(d3.zoomIdentity);
+  const nodesRef = useRef<SimNode[]>([]);
+  const linksRef = useRef<SimLink[]>([]);
+  const hoveredIdRef = useRef<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  const clustersRef = useRef<ClusterInfo[]>([]);
+  const zoomBehaviorRef = useRef<d3.ZoomBehavior<HTMLCanvasElement, unknown> | null>(null);
+  const canvasSelRef = useRef<d3.Selection<HTMLCanvasElement, unknown, null, undefined> | null>(null);
+  const dimensionsRef = useRef({ width: 800, height: 600 });
+  const quadtreeRef = useRef<d3.Quadtree<SimNode> | null>(null);
+  const drawRafRef = useRef<number>(0);
+
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
-  const [hoveredNode, setHoveredNode] = useState<string | null>(null);
+
+  // Sync state → refs
+  selectedIdRef.current = selectedNode;
+  dimensionsRef.current = dimensions;
+
+  // ── Resize observer ─────────────────────────────────────────────────────────
 
   useEffect(() => {
-    const updateDimensions = () => {
-      if (containerRef.current) {
-        setDimensions({
-          width: containerRef.current.offsetWidth,
-          height: containerRef.current.offsetHeight,
-        });
-      }
-    };
-    updateDimensions();
-    const ro = new ResizeObserver(updateDimensions);
-    if (containerRef.current) ro.observe(containerRef.current);
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () =>
+      setDimensions({ width: el.offsetWidth, height: el.offsetHeight });
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  // Tune forces based on node count
+  // ── Canvas physical sizing (retina-aware) ───────────────────────────────────
+
   useEffect(() => {
-    if (!fgRef.current) return;
-    const n = graphData.nodes.length;
-    const fg = fgRef.current;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = dimensions.width * dpr;
+    canvas.height = dimensions.height * dpr;
+  }, [dimensions]);
 
-    // Strong repulsion so nodes don't overlap; small graphs need MORE spread
-    const chargeStrength = n > 200 ? -400 : n > 80 ? -350 : n > 30 ? -300 : -350;
-    const linkDist = n > 200 ? 80 : n > 80 ? 65 : n > 30 ? 70 : 100;
+  // ── Hit detection via quadtree (O(log n)) ────────────────────────────────
 
-    fg.d3Force("charge")?.strength(chargeStrength);
-    fg.d3Force("link")?.distance(linkDist);
-    fg.d3Force("center")?.strength(0.05);
+  const findNodeAt = useCallback((sx: number, sy: number): SimNode | null => {
+    const qt = quadtreeRef.current;
+    if (!qt) return null;
+    const searchRadius = 20;
+    let best: SimNode | null = null;
+    let bestDist = searchRadius * searchRadius;
+    qt.visit((quad, x0, y0, x1, y1) => {
+      // Skip this quadrant if it's too far away
+      const cx = Math.max(x0, Math.min(sx, x1));
+      const cy = Math.max(y0, Math.min(sy, y1));
+      const dd = (sx - cx) * (sx - cx) + (sy - cy) * (sy - cy);
+      if (dd > bestDist + searchRadius * searchRadius) return true;
 
-    // Per-node collision radius: must exceed hit area to prevent overlap
-    fg.d3Force("collide", d3.forceCollide()
-      .radius((node: any) => (node as any).type === "function" ? 18 : 28) // eslint-disable-line @typescript-eslint/no-explicit-any
-      .strength(1)
-      .iterations(4)
-    );
-
-    // Reheat so the new forces actually apply
-    fg.d3ReheatSimulation();
-  }, [graphData]);
-
-  // Center graph only on initial data load
-  const hasAutoFitted = useRef(false);
-  useEffect(() => {
-    // Reset when data changes
-    hasAutoFitted.current = false;
-  }, [graphData]);
-
-  // Center once when engine first stops after new data
-  const handleEngineStop = useCallback(() => {
-    if (!hasAutoFitted.current) {
-      hasAutoFitted.current = true;
-      fgRef.current?.zoomToFit(400, 40);
-    }
-  }, []);
-
-  const handleNodeClick = useCallback(
-    (node: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-      setSelectedNode(node.id);
-      if (fgRef.current) {
-        fgRef.current.centerAt(node.x, node.y, 600);
-        fgRef.current.zoom(2.5, 600);
+      if (!("length" in quad)) {
+        // Leaf — check data
+        let leaf: d3.QuadtreeLeaf<SimNode> | undefined = quad as d3.QuadtreeLeaf<SimNode>;
+        while (leaf) {
+          const n = leaf.data;
+          const r = n.type === "function" ? 12 : 18;
+          const dx = sx - n.x;
+          const dy = sy - n.y;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < r * r && d2 < bestDist) {
+            best = n;
+            bestDist = d2;
+          }
+          leaf = leaf.next;
+        }
       }
-    },
-    [setSelectedNode]
-  );
-
-  // Pin node in place after dragging
-  const handleNodeDragEnd = useCallback((node: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-    node.fx = node.x;
-    node.fy = node.y;
+      return false;
+    });
+    return best;
   }, []);
 
-  // Unpin node on right-click so it rejoins the simulation
-  const handleNodeRightClick = useCallback((node: any) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-    node.fx = undefined;
-    node.fy = undefined;
-    fgRef.current?.d3ReheatSimulation();
-  }, []);
+  // ── Draw (reads only from refs — zero React dependencies) ───────────────────
+  // Uses viewport culling (skip off-screen items) and LOD (simplify at low zoom)
 
-  const NODE_BASE_SIZE = 14;
-  const FUNC_NODE_SIZE = 7;
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
 
-  const paintNode = useCallback(
-    (node: any, ctx: CanvasRenderingContext2D, globalScale: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-      const gNode = node as GraphNode & { x: number; y: number };
-      const label = gNode.name;
-      const isSelected = selectedNode === gNode.id;
-      const isHovered = hoveredNode === gNode.id;
-      const highlighted = isSelected || isHovered;
-      const color = gNode.color || getNodeColor(gNode);
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.width / dpr;
+    const h = canvas.height / dpr;
 
-      // Function nodes are smaller than binary nodes
-      const isFunc = gNode.type === "function";
-      const baseSize = isFunc ? FUNC_NODE_SIZE : NODE_BASE_SIZE;
-      const size = highlighted ? baseSize * 1.25 : baseSize;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    // Background
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, w, h);
+
+    const tf = transformRef.current;
+    ctx.translate(tf.x, tf.y);
+    ctx.scale(tf.k, tf.k);
+
+    const links = linksRef.current;
+    const nodes = nodesRef.current;
+    const clusters = clustersRef.current;
+    const selId = selectedIdRef.current;
+    const hovId = hoveredIdRef.current;
+    const k = tf.k; // global zoom scale
+
+    // ── Viewport bounds (simulation-space) for culling ─────────────────────
+    const margin = 60 / k; // extra margin so partially visible items render
+    const vx0 = -tf.x / k - margin;
+    const vy0 = -tf.y / k - margin;
+    const vx1 = (w - tf.x) / k + margin;
+    const vy1 = (h - tf.y) / k + margin;
+
+    const inView = (x: number, y: number) =>
+      x >= vx0 && x <= vx1 && y >= vy0 && y <= vy1;
+
+    // LOD thresholds
+    const showDetailedIcons = k > 0.4;
+    const showLabels = k > 0.45;
+    const showFuncLabels = k > 1.2;
+    const showClusterBubbles = k > 0.15;
+    const showArrowheads = k > 0.3;
+
+    // ── Cluster bubbles (spheres) ──────────────────────────────────────────
+
+    if (showClusterBubbles) {
+      // Re-compute cluster bounds from live node positions
+      const clusterNodes = new Map<number, SimNode[]>();
+      for (const n of nodes) {
+        if (!clusterNodes.has(n.clusterId)) clusterNodes.set(n.clusterId, []);
+        clusterNodes.get(n.clusterId)!.push(n);
+      }
+
+      for (const cl of clusters) {
+        const members = clusterNodes.get(cl.id);
+        if (!members || members.length === 0) continue;
+        let sumX = 0;
+        let sumY = 0;
+        for (const m of members) {
+          sumX += m.x;
+          sumY += m.y;
+        }
+        cl.cx = sumX / members.length;
+        cl.cy = sumY / members.length;
+        let maxDist = 0;
+        for (const m of members) {
+          const ddx = m.x - cl.cx;
+          const ddy = m.y - cl.cy;
+          const dist = Math.sqrt(ddx * ddx + ddy * ddy);
+          if (dist > maxDist) maxDist = dist;
+        }
+        cl.radius = maxDist + 35;
+      }
+
+      for (const cl of clusters) {
+        if (cl.nodeCount <= 1) continue;
+        // Cull: check if bubble overlaps viewport
+        if (
+          cl.cx + cl.radius < vx0 ||
+          cl.cx - cl.radius > vx1 ||
+          cl.cy + cl.radius < vy0 ||
+          cl.cy - cl.radius > vy1
+        )
+          continue;
+
+        const grad = ctx.createRadialGradient(
+          cl.cx - cl.radius * 0.15,
+          cl.cy - cl.radius * 0.15,
+          cl.radius * 0.1,
+          cl.cx,
+          cl.cy,
+          cl.radius
+        );
+        grad.addColorStop(0, cl.fill.replace("0.07", "0.12"));
+        grad.addColorStop(0.7, cl.fill);
+        grad.addColorStop(1, cl.fill.replace("0.07", "0.02"));
+        ctx.beginPath();
+        ctx.arc(cl.cx, cl.cy, cl.radius, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = cl.stroke;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // ── Links ──────────────────────────────────────────────────────────────
+
+    for (const link of links) {
+      const src = link.source as SimNode;
+      const tgt = link.target as SimNode;
+      if (
+        !src ||
+        !tgt ||
+        typeof src.x !== "number" ||
+        typeof tgt.x !== "number"
+      )
+        continue;
+
+      // Viewport cull: skip if both endpoints are off-screen
+      if (!inView(src.x, src.y) && !inView(tgt.x, tgt.y)) continue;
+
+      const isExp = link.type === "exports";
+      const dx = tgt.x - src.x;
+      const dy = tgt.y - src.y;
+      const len = Math.sqrt(dx * dx + dy * dy);
+      if (len < 1) continue;
+
+      // Curved edge (quadratic bézier)
+      const curv = 0.15;
+      const mx = (src.x + tgt.x) / 2;
+      const my = (src.y + tgt.y) / 2;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const cpx = mx + nx * len * curv;
+      const cpy = my + ny * len * curv;
+
+      ctx.beginPath();
+      ctx.moveTo(src.x, src.y);
+      ctx.quadraticCurveTo(cpx, cpy, tgt.x, tgt.y);
+      ctx.strokeStyle = isExp
+        ? "rgba(217,119,6,0.45)"
+        : "rgba(59,130,246,0.25)";
+      ctx.lineWidth = isExp ? 1.5 : 1;
+      ctx.stroke();
+
+      // Arrowhead at 75% along the curve (skip at very low zoom)
+      if (showArrowheads) {
+        const at = 0.75;
+        const at1 = 1 - at;
+        const ax =
+          at1 * at1 * src.x + 2 * at1 * at * cpx + at * at * tgt.x;
+        const ay =
+          at1 * at1 * src.y + 2 * at1 * at * cpy + at * at * tgt.y;
+        const adx = 2 * at1 * (cpx - src.x) + 2 * at * (tgt.x - cpx);
+        const ady = 2 * at1 * (cpy - src.y) + 2 * at * (tgt.y - cpy);
+        const aLen = Math.sqrt(adx * adx + ady * ady);
+        if (aLen > 0.01) {
+          const ux = adx / aLen;
+          const uy = ady / aLen;
+          const arrSz = 5;
+
+          ctx.beginPath();
+          ctx.moveTo(ax + ux * arrSz, ay + uy * arrSz);
+          ctx.lineTo(
+            ax - ux * arrSz * 0.5 + uy * arrSz * 0.5,
+            ay - uy * arrSz * 0.5 - ux * arrSz * 0.5
+          );
+          ctx.lineTo(
+            ax - ux * arrSz * 0.5 - uy * arrSz * 0.5,
+            ay - uy * arrSz * 0.5 + ux * arrSz * 0.5
+          );
+          ctx.closePath();
+          ctx.fillStyle = isExp
+            ? "rgba(217,119,6,0.6)"
+            : "rgba(59,130,246,0.4)";
+          ctx.fill();
+        }
+      }
+    }
+
+    // ── Nodes ──────────────────────────────────────────────────────────────
+
+    for (const node of nodes) {
+      // Viewport culling
+      if (!inView(node.x, node.y)) continue;
+
+      const isSel = selId === node.id;
+      const isHov = hovId === node.id;
+      const highlighted = isSel || isHov;
+      const color = node.color || getNodeColor(node as GraphNode);
+      const isFunc = node.type === "function";
+      const base = isFunc ? FUNC_NODE_SIZE : NODE_BASE_SIZE;
+      const sz = highlighted ? base * 1.25 : base;
 
       ctx.save();
 
-      // ── Glow / selection ring ──
+      // Glow / selection ring
       if (highlighted) {
         ctx.shadowColor = color;
         ctx.shadowBlur = 15;
         ctx.beginPath();
-        ctx.arc(gNode.x, gNode.y, size + 4, 0, Math.PI * 2);
+        ctx.arc(node.x, node.y, sz + 4, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(0,0,0,0.25)";
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      // ── Draw node icon ──
       ctx.fillStyle = color;
       ctx.strokeStyle = "rgba(0,0,0,0.1)";
       ctx.lineWidth = 1;
 
-      if (gNode.type === "function") {
-        drawFunctionIcon(ctx, gNode.x, gNode.y, size);
-      } else if (gNode.binaryType === "exe") {
-        drawComputerIcon(ctx, gNode.x, gNode.y, size);
-      } else if (gNode.binaryType === "sys") {
-        drawDriverIcon(ctx, gNode.x, gNode.y, size);
+      // LOD: use simple shapes at low zoom, detailed icons at high zoom
+      if (!showDetailedIcons && !highlighted) {
+        drawNodeSimple(ctx, node, color, sz * 0.7);
+      } else if (node.type === "function") {
+        drawFunctionIcon(ctx, node.x, node.y, sz);
+      } else if (node.binaryType === "exe") {
+        drawComputerIcon(ctx, node.x, node.y, sz);
+      } else if (node.binaryType === "sys") {
+        drawDriverIcon(ctx, node.x, node.y, sz);
       } else {
-        drawDllIcon(ctx, gNode.x, gNode.y, size);
+        drawDllIcon(ctx, node.x, node.y, sz);
       }
 
       ctx.restore();
 
-      // ── Label ──
-      // Function labels hidden unless zoomed in or hovered/selected
-      const showLabel = highlighted || (isFunc ? globalScale > 1.2 : globalScale > 0.5);
-      if (showLabel) {
-        const fontSize = highlighted ? 11 : Math.min(10, Math.max(8, 10 / globalScale * 0.7));
-        ctx.font = `${highlighted ? "600 " : ""}${fontSize}px 'Segoe UI', system-ui, sans-serif`;
+      // Label (skip at low zoom for performance)
+      const showThisLabel =
+        highlighted || (isFunc ? showFuncLabels : showLabels);
+      if (showThisLabel) {
+        const fs = highlighted
+          ? 11
+          : Math.min(10, Math.max(8, (10 / k) * 0.7));
+        ctx.font = `${highlighted ? "600 " : ""}${fs}px 'Segoe UI', system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "top";
 
-        const labelY = gNode.y + size + 4;
-        const textWidth = ctx.measureText(label).width;
+        const ly = node.y + sz + 4;
+        const tw = ctx.measureText(node.name).width;
+        const px = 4;
+        const py = 1.5;
 
-        // Label background pill
-        const px = 4, py = 1.5;
-        ctx.fillStyle = highlighted ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.8)";
+        // Label pill background
+        ctx.fillStyle = highlighted
+          ? "rgba(255,255,255,0.95)"
+          : "rgba(255,255,255,0.8)";
         ctx.beginPath();
         ctx.roundRect(
-          gNode.x - textWidth / 2 - px,
-          labelY - py,
-          textWidth + px * 2,
-          fontSize + py * 2,
+          node.x - tw / 2 - px,
+          ly - py,
+          tw + px * 2,
+          fs + py * 2,
           3
         );
         ctx.fill();
-        // Subtle border
         ctx.strokeStyle = "rgba(0,0,0,0.1)";
         ctx.lineWidth = 0.5;
         ctx.stroke();
 
-        // Label text
         ctx.fillStyle = highlighted ? "#111" : "rgba(0,0,0,0.7)";
-        ctx.fillText(label, gNode.x, labelY);
+        ctx.fillText(node.name, node.x, ly);
 
-        // Type badge for highlighted
-        if (highlighted && gNode.binaryType) {
-          const badgeText = gNode.binaryType.toUpperCase();
-          ctx.font = `600 ${fontSize * 0.7}px 'Segoe UI', system-ui, sans-serif`;
-          const badgeW = ctx.measureText(badgeText).width;
-          const badgeY = labelY + fontSize + py * 2 + 2;
+        // Type badge on hover / select
+        if (highlighted && node.binaryType) {
+          const bt = node.binaryType.toUpperCase();
+          ctx.font = `600 ${fs * 0.7}px 'Segoe UI', system-ui, sans-serif`;
+          const bw = ctx.measureText(bt).width;
+          const by = ly + fs + py * 2 + 2;
           ctx.fillStyle = color;
           ctx.globalAlpha = 0.9;
           ctx.beginPath();
-          ctx.roundRect(gNode.x - badgeW / 2 - 3, badgeY - 1, badgeW + 6, fontSize * 0.7 + 3, 2);
+          ctx.roundRect(
+            node.x - bw / 2 - 3,
+            by - 1,
+            bw + 6,
+            fs * 0.7 + 3,
+            2
+          );
           ctx.fill();
           ctx.globalAlpha = 1;
           ctx.fillStyle = "#fff";
           ctx.textBaseline = "top";
-          ctx.fillText(badgeText, gNode.x, badgeY);
+          ctx.fillText(bt, node.x, by);
         }
       }
-    },
-    [selectedNode, hoveredNode]
-  );
+    }
 
-  const paintLink = useCallback(
-    (link: any, ctx: CanvasRenderingContext2D) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-      const start = link.source;
-      const end = link.target;
-      if (!start || !end || typeof start.x !== "number") return;
+    ctx.restore();
+  }, []);
 
-      const isExport = link.type === "exports";
+  // ── Zoom-to-fit helper ──────────────────────────────────────────────────────
 
-      // Curved edge (quadratic bezier) like BloodHound
-      const dx = end.x - start.x;
-      const dy = end.y - start.y;
-      const len = Math.sqrt(dx * dx + dy * dy);
-      if (len < 1) return;
+  const zoomToFit = useCallback((duration = 400, padding = 40) => {
+    const nodes = nodesRef.current;
+    const zoom = zoomBehaviorRef.current;
+    const sel = canvasSelRef.current;
+    if (!nodes.length || !zoom || !sel) return;
 
-      // Offset control point perpendicular for curvature
-      const curvature = 0.15;
-      const mx = (start.x + end.x) / 2;
-      const my = (start.y + end.y) / 2;
-      const nx = -dy / len; // perpendicular normal
-      const ny = dx / len;
-      const cpx = mx + nx * len * curvature;
-      const cpy = my + ny * len * curvature;
+    const dims = dimensionsRef.current;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const n of nodes) {
+      if (n.x < x0) x0 = n.x;
+      if (n.y < y0) y0 = n.y;
+      if (n.x > x1) x1 = n.x;
+      if (n.y > y1) y1 = n.y;
+    }
 
-      // Edge line
-      ctx.beginPath();
-      ctx.moveTo(start.x, start.y);
-      ctx.quadraticCurveTo(cpx, cpy, end.x, end.y);
-      ctx.strokeStyle = isExport ? "rgba(217, 119, 6, 0.45)" : "rgba(59, 130, 246, 0.25)";
-      ctx.lineWidth = isExport ? 1.5 : 1;
-      ctx.stroke();
+    const gw = (x1 - x0) || 1;
+    const gh = (y1 - y0) || 1;
+    const scale = Math.min(
+      dims.width / (gw + padding * 2),
+      dims.height / (gh + padding * 2),
+      10
+    );
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
 
-      // Arrowhead at 75% along the curve
-      const t = 0.75;
-      const t1 = 1 - t;
-      // Point on quadratic bezier
-      const ax = t1 * t1 * start.x + 2 * t1 * t * cpx + t * t * end.x;
-      const ay = t1 * t1 * start.y + 2 * t1 * t * cpy + t * t * end.y;
-      // Tangent
-      const tdx = 2 * t1 * (cpx - start.x) + 2 * t * (end.x - cpx);
-      const tdy = 2 * t1 * (cpy - start.y) + 2 * t * (end.y - cpy);
-      const tLen = Math.sqrt(tdx * tdx + tdy * tdy);
-      if (tLen < 0.01) return;
-      const ux = tdx / tLen;
-      const uy = tdy / tLen;
+    const target = d3.zoomIdentity
+      .translate(dims.width / 2, dims.height / 2)
+      .scale(scale)
+      .translate(-cx, -cy);
 
-      const arrowSize = 5;
-      ctx.beginPath();
-      ctx.moveTo(ax + ux * arrowSize, ay + uy * arrowSize);
-      ctx.lineTo(ax - ux * arrowSize * 0.5 + uy * arrowSize * 0.5, ay - uy * arrowSize * 0.5 - ux * arrowSize * 0.5);
-      ctx.lineTo(ax - ux * arrowSize * 0.5 - uy * arrowSize * 0.5, ay - uy * arrowSize * 0.5 + ux * arrowSize * 0.5);
-      ctx.closePath();
-      ctx.fillStyle = isExport ? "rgba(217, 119, 6, 0.6)" : "rgba(59, 130, 246, 0.4)";
-      ctx.fill();
-    },
-    []
-  );
+    if (duration > 0) {
+      (sel.transition().duration(duration) as unknown as d3.Selection<HTMLCanvasElement, unknown, null, undefined>).call(
+        zoom.transform,
+        target
+      );
+    } else {
+      sel.call(zoom.transform, target);
+    }
+  }, []);
+
+  // ── Simulation & all interactions ───────────────────────────────────────────
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || graphData.nodes.length === 0) {
+      nodesRef.current = [];
+      linksRef.current = [];
+      return;
+    }
+
+    const sel = d3.select(canvas);
+    canvasSelRef.current = sel;
+
+    // Build simulation data from store graphData
+    const rawLinks = graphData.links.map((l) => ({
+      source: l.source,
+      target: l.target,
+      type: l.type,
+      functions: l.functions,
+      label: l.label,
+    }));
+
+    // Compute clusters before creating SimNodes (need cluster id)
+    const clusterMap = computeClusters(
+      graphData.nodes as unknown as SimNode[],
+      rawLinks
+    );
+
+    // Count unique clusters & size for layout
+    const clusterSizes = new Map<number, number>();
+    for (const [, cid] of clusterMap) {
+      clusterSizes.set(cid, (clusterSizes.get(cid) || 0) + 1);
+    }
+    const numClusters = clusterSizes.size;
+
+    // Arrange cluster centers on a circle
+    const layoutRadius = Math.max(150, numClusters * 45);
+    const clusterCenters = new Map<number, { x: number; y: number }>();
+    let ci = 0;
+    for (const [cid] of clusterSizes) {
+      const angle = (ci / numClusters) * Math.PI * 2 - Math.PI / 2;
+      clusterCenters.set(cid, {
+        x: Math.cos(angle) * layoutRadius,
+        y: Math.sin(angle) * layoutRadius,
+      });
+      ci++;
+    }
+
+    // Build ClusterInfo array
+    const clusterInfos: ClusterInfo[] = [];
+    for (const [cid, size] of clusterSizes) {
+      const center = clusterCenters.get(cid)!;
+      clusterInfos.push({
+        id: cid,
+        cx: center.x,
+        cy: center.y,
+        radius: Math.sqrt(size) * 30 + 40,
+        nodeCount: size,
+        fill: CLUSTER_PALETTE[cid % CLUSTER_PALETTE.length],
+        stroke: CLUSTER_STROKE_PALETTE[cid % CLUSTER_STROKE_PALETTE.length],
+      });
+    }
+    clustersRef.current = clusterInfos;
+
+    // Place nodes near their cluster center with jitter
+    const nodes: SimNode[] = graphData.nodes.map((n) => {
+      const cid = clusterMap.get(n.id) ?? 0;
+      const center = clusterCenters.get(cid) || { x: 0, y: 0 };
+      return {
+        ...n,
+        clusterId: cid,
+        x: center.x + (Math.random() - 0.5) * 60,
+        y: center.y + (Math.random() - 0.5) * 60,
+      };
+    });
+    const links: SimLink[] = rawLinks;
+    nodesRef.current = nodes;
+    linksRef.current = links;
+
+    // Adaptive force parameters based on graph size
+    const count = nodes.length;
+    const charge =
+      count > 2000 ? -120 : count > 500 ? -160 : count > 200 ? -200 : count > 80 ? -200 : -250;
+    const dist =
+      count > 2000 ? 40 : count > 500 ? 50 : count > 200 ? 55 : count > 80 ? 60 : 70;
+    const alphaDecay =
+      count > 2000 ? 0.04 : count > 500 ? 0.03 : count > 200 ? 0.02 : 0.015;
+    const warmupTicks =
+      count > 2000 ? 10 : count > 500 ? 15 : count > 200 ? 20 : 30;
+    const collideIter =
+      count > 2000 ? 1 : count > 500 ? 1 : 3;
+
+    // Custom clustering force — pulls nodes toward their cluster centroid
+    function forceCluster(alpha: number) {
+      const centroids = new Map<number, { x: number; y: number; count: number }>();
+      for (const n of nodes) {
+        const c = centroids.get(n.clusterId);
+        if (c) {
+          c.x += n.x;
+          c.y += n.y;
+          c.count++;
+        } else {
+          centroids.set(n.clusterId, { x: n.x, y: n.y, count: 1 });
+        }
+      }
+      for (const c of centroids.values()) {
+        c.x /= c.count;
+        c.y /= c.count;
+      }
+      const strength = alpha * 0.3;
+      for (const n of nodes) {
+        const c = centroids.get(n.clusterId)!;
+        n.vx = (n.vx || 0) + (c.x - n.x) * strength;
+        n.vy = (n.vy || 0) + (c.y - n.y) * strength;
+      }
+    }
+
+    // Custom force to separate cluster centroids
+    function forceClusterSeparation(alpha: number) {
+      const centroids: { id: number; x: number; y: number; count: number }[] = [];
+      const cMap = new Map<number, { x: number; y: number; count: number }>();
+      for (const n of nodes) {
+        const c = cMap.get(n.clusterId);
+        if (c) {
+          c.x += n.x;
+          c.y += n.y;
+          c.count++;
+        } else {
+          cMap.set(n.clusterId, { x: n.x, y: n.y, count: 1 });
+        }
+      }
+      for (const [id, c] of cMap) {
+        c.x /= c.count;
+        c.y /= c.count;
+        centroids.push({ id, ...c });
+      }
+
+      // Push apart overlapping cluster centroids
+      const minDist = 120;
+      for (let i = 0; i < centroids.length; i++) {
+        for (let j = i + 1; j < centroids.length; j++) {
+          const a = centroids[i];
+          const b = centroids[j];
+          const ddx = b.x - a.x;
+          const ddy = b.y - a.y;
+          const d = Math.sqrt(ddx * ddx + ddy * ddy) || 1;
+          if (d < minDist) {
+            const push = (minDist - d) * alpha * 0.05;
+            const ux = ddx / d;
+            const uy = ddy / d;
+            // Apply to all nodes in each cluster
+            for (const n of nodes) {
+              if (n.clusterId === a.id) {
+                n.vx = (n.vx || 0) - ux * push;
+                n.vy = (n.vy || 0) - uy * push;
+              } else if (n.clusterId === b.id) {
+                n.vx = (n.vx || 0) + ux * push;
+                n.vy = (n.vy || 0) + uy * push;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Create d3 force simulation
+    const sim = d3
+      .forceSimulation<SimNode>(nodes)
+      .force(
+        "link",
+        d3
+          .forceLink<SimNode, SimLink>(links)
+          .id((d) => d.id)
+          .distance(dist)
+      )
+      .force("charge", d3.forceManyBody().strength(charge))
+      .force("center", d3.forceCenter(0, 0).strength(0.02))
+      .force(
+        "collide",
+        d3
+          .forceCollide<SimNode>()
+          .radius((n) => (n.type === "function" ? 18 : 28))
+          .strength(0.8)
+          .iterations(collideIter)
+      )
+      .force("cluster", forceCluster)
+      .force("clusterSep", forceClusterSeparation)
+      .alphaDecay(alphaDecay)
+      .velocityDecay(0.35)
+      .on("tick", () => {
+        // Update quadtree on every tick
+        quadtreeRef.current = d3
+          .quadtree<SimNode>()
+          .x((d) => d.x)
+          .y((d) => d.y)
+          .addAll(nodes);
+        // Throttle draw to one per animation frame
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = requestAnimationFrame(draw);
+      });
+
+    simulationRef.current = sim;
+
+    // Build initial quadtree
+    quadtreeRef.current = d3
+      .quadtree<SimNode>()
+      .x((d) => d.x)
+      .y((d) => d.y)
+      .addAll(nodes);
+
+    // Warmup ticks (synchronous, no events dispatched)
+    for (let i = 0; i < warmupTicks; i++) sim.tick();
+
+    // ── d3-zoom (pan + scroll-wheel zoom) ───────────────────────────────────
+
+    const zoom = d3
+      .zoom<HTMLCanvasElement, unknown>()
+      .scaleExtent([0.1, 10])
+      .filter((event: Event) => {
+        // Always allow wheel zoom & double-click zoom
+        if (event.type === "wheel" || event.type === "dblclick") return true;
+        // For mousedown: only allow zoom-pan when NOT on a node
+        if (event.type === "mousedown") {
+          const me = event as MouseEvent;
+          const tr = transformRef.current;
+          return !findNodeAt(tr.invertX(me.offsetX), tr.invertY(me.offsetY));
+        }
+        return true;
+      })
+      .on("zoom", (event) => {
+        transformRef.current = event.transform;
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = requestAnimationFrame(draw);
+      });
+
+    sel.call(zoom);
+    zoomBehaviorRef.current = zoom;
+
+    // Immediately zoom-to-fit after warmup so graph is centered
+    // Use a short delay to ensure the container has been measured by the browser
+    requestAnimationFrame(() => {
+      zoomToFit(0, 40);
+      // Also fit again with animation once simulation fully settles
+      let fitted = false;
+      sim.on("end.autofit", () => {
+        if (!fitted) {
+          fitted = true;
+          zoomToFit(400, 40);
+        }
+      });
+    });
+
+    // ── Node drag + click + hover ───────────────────────────────────────────
+
+    let dragNode: SimNode | null = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+
+    const onDown = (e: MouseEvent) => {
+      if (e.button !== 0) return; // left button only
+      const tr = transformRef.current;
+      const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
+      if (node) {
+        dragNode = node;
+        startX = e.offsetX;
+        startY = e.offsetY;
+        moved = false;
+        node.fx = node.x;
+        node.fy = node.y;
+        sim.alphaTarget(0.3).restart();
+      }
+    };
+
+    const onMove = (e: MouseEvent) => {
+      const tr = transformRef.current;
+
+      if (dragNode) {
+        const dx = e.offsetX - startX;
+        const dy = e.offsetY - startY;
+        if (dx * dx + dy * dy > 9) moved = true;
+        dragNode.fx = tr.invertX(e.offsetX);
+        dragNode.fy = tr.invertY(e.offsetY);
+        return;
+      }
+
+      // Hover detection
+      const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
+      const id = node?.id ?? null;
+      if (hoveredIdRef.current !== id) {
+        hoveredIdRef.current = id;
+        canvas.style.cursor = node ? "pointer" : "grab";
+        draw();
+      }
+    };
+
+    const onUp = () => {
+      if (!dragNode) return;
+      // Pin node in place
+      dragNode.fx = dragNode.x;
+      dragNode.fy = dragNode.y;
+      sim.alphaTarget(0);
+
+      // Treat as click if mouse barely moved
+      if (!moved) {
+        setSelectedNode(dragNode.id);
+        const target = d3.zoomIdentity
+          .translate(
+            dimensionsRef.current.width / 2,
+            dimensionsRef.current.height / 2
+          )
+          .scale(2.5)
+          .translate(-dragNode.x, -dragNode.y);
+        (
+          sel.transition().duration(600) as unknown as d3.Selection<
+            HTMLCanvasElement,
+            unknown,
+            null,
+            undefined
+          >
+        ).call(zoom.transform, target);
+      }
+      dragNode = null;
+    };
+
+    // Right-click to unpin a node
+    const onCtx = (e: MouseEvent) => {
+      e.preventDefault();
+      const tr = transformRef.current;
+      const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
+      if (node) {
+        node.fx = null;
+        node.fy = null;
+        sim.alphaTarget(0.3).restart();
+        setTimeout(() => sim.alphaTarget(0), 500);
+      }
+    };
+
+    canvas.addEventListener("mousedown", onDown);
+    canvas.addEventListener("mousemove", onMove);
+    canvas.addEventListener("mouseup", onUp);
+    canvas.addEventListener("contextmenu", onCtx);
+
+    // ── Cleanup ─────────────────────────────────────────────────────────────
+
+    return () => {
+      cancelAnimationFrame(drawRafRef.current);
+      sim.stop();
+      quadtreeRef.current = null;
+      canvas.removeEventListener("mousedown", onDown);
+      canvas.removeEventListener("mousemove", onMove);
+      canvas.removeEventListener("mouseup", onUp);
+      canvas.removeEventListener("contextmenu", onCtx);
+      sel.on(".zoom", null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphData, draw, findNodeAt, setSelectedNode, zoomToFit]);
+
+  // Redraw when selection or dimensions change
+  useEffect(() => {
+    draw();
+  }, [selectedNode, dimensions, draw]);
+
+  // ── Zoom control handlers ───────────────────────────────────────────────────
+
+  const handleZoomToFit = useCallback(() => zoomToFit(400, 60), [zoomToFit]);
+
+  const handleZoomIn = useCallback(() => {
+    const z = zoomBehaviorRef.current;
+    const s = canvasSelRef.current;
+    if (z && s) {
+      (
+        s.transition().duration(300) as unknown as d3.Selection<
+          HTMLCanvasElement,
+          unknown,
+          null,
+          undefined
+        >
+      ).call(z.scaleBy, 1.5);
+    }
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    const z = zoomBehaviorRef.current;
+    const s = canvasSelRef.current;
+    if (z && s) {
+      (
+        s.transition().duration(300) as unknown as d3.Selection<
+          HTMLCanvasElement,
+          unknown,
+          null,
+          undefined
+        >
+      ).call(z.scaleBy, 1 / 1.5);
+    }
+  }, []);
+
+  // ── Empty state ─────────────────────────────────────────────────────────────
 
   if (graphData.nodes.length === 0) {
     return (
-      <div ref={containerRef} className="flex-1 flex items-center justify-center bg-slate-50">
+      <div
+        ref={containerRef}
+        className="flex-1 h-full min-h-0 flex items-center justify-center bg-slate-50"
+      >
         <div className="text-center text-muted-foreground">
           <div className="text-6xl mb-4 opacity-30">🔍</div>
           <p className="text-lg">No data to display</p>
@@ -376,42 +1093,17 @@ export default function GraphView() {
     );
   }
 
+  // ── Render ──────────────────────────────────────────────────────────────────
+
   return (
-    <div ref={containerRef} className="flex-1 relative bg-slate-50 cursor-grab active:cursor-grabbing">
-      <ForceGraph2D
-        ref={fgRef}
-        graphData={graphData as any} // eslint-disable-line @typescript-eslint/no-explicit-any
-        width={dimensions.width}
-        height={dimensions.height}
-        nodeCanvasObject={paintNode}
-        nodeCanvasObjectMode={() => "replace"}
-        linkCanvasObject={paintLink}
-        linkCanvasObjectMode={() => "replace"}
-        onNodeClick={handleNodeClick}
-        onNodeDragEnd={handleNodeDragEnd}
-        onNodeRightClick={handleNodeRightClick}
-        onNodeHover={(node: any) => setHoveredNode(node?.id || null)} // eslint-disable-line @typescript-eslint/no-explicit-any
-        onEngineStop={handleEngineStop}
-        nodeLabel={() => ""} // We handle labels in canvas
-        backgroundColor="#f8fafc"
-        cooldownTicks={200}
-        d3AlphaDecay={0.02}
-        d3VelocityDecay={0.3}
-        warmupTicks={30}
-        enableNodeDrag={true}
-        enableZoomInteraction={true}
-        enablePanInteraction={true}
-        minZoom={0.1}
-        maxZoom={10}
-        nodePointerAreaPaint={(node: any, color: string, ctx: CanvasRenderingContext2D) => { // eslint-disable-line @typescript-eslint/no-explicit-any
-          // Hit area proportional to visual size — avoids overlap blocking
-          const isFunc = (node as any).type === "function";
-          const r = isFunc ? 12 : 18;
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
-          ctx.fill();
-        }}
+    <div
+      ref={containerRef}
+      className="flex-1 h-full min-h-0 relative overflow-hidden bg-slate-50 cursor-grab active:cursor-grabbing"
+    >
+      <canvas
+        ref={canvasRef}
+        style={{ width: dimensions.width, height: dimensions.height }}
+        className="block"
       />
 
       {/* Legend */}
@@ -419,66 +1111,144 @@ export default function GraphView() {
         <div className="font-semibold mb-2 text-foreground">Legend</div>
         <div className="flex flex-col gap-1.5 sm:gap-2">
           <div className="flex items-center gap-2">
-            <div className="w-4 h-3 bg-[#ef4444] rounded-[2px]" /> <span>EXE</span>
+            <div className="w-4 h-3 bg-[#ef4444] rounded-[2px]" />{" "}
+            <span>EXE</span>
           </div>
           <div className="flex items-center gap-2">
-            <svg width="14" height="14" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#3b82f6" stroke="#00000015" strokeWidth="1"/></svg> <span>DLL</span>
+            <svg width="14" height="14" viewBox="0 0 16 16">
+              <circle
+                cx="8"
+                cy="8"
+                r="6"
+                fill="#3b82f6"
+                stroke="#00000015"
+                strokeWidth="1"
+              />
+            </svg>{" "}
+            <span>DLL</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-3.5 h-3.5 bg-[#8b5cf6] rounded-[2px]" /> <span>SYS</span>
+            <div className="w-3.5 h-3.5 bg-[#8b5cf6] rounded-[2px]" />{" "}
+            <span>SYS</span>
           </div>
           <div className="flex items-center gap-2">
-            <svg width="14" height="14" viewBox="0 0 16 16"><polygon points="8,2 14,8 8,14 2,8" fill="#f59e0b" stroke="#00000015" strokeWidth="0.5"/></svg> <span>Function</span>
+            <svg width="14" height="14" viewBox="0 0 16 16">
+              <circle
+                cx="8"
+                cy="8"
+                r="6"
+                fill="#10b981"
+                stroke="#00000015"
+                strokeWidth="1"
+              />
+            </svg>{" "}
+            <span>OCX</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <svg width="14" height="14" viewBox="0 0 16 16">
+              <polygon
+                points="8,2 14,8 8,14 2,8"
+                fill="#f59e0b"
+                stroke="#00000015"
+                strokeWidth="0.5"
+              />
+            </svg>{" "}
+            <span>Function</span>
           </div>
           <div className="border-t my-0.5" />
           <div className="flex items-center gap-2">
-            <div className="w-5 h-0.5 bg-blue-500/40 rounded" /> <span>imports</span>
+            <div className="w-5 h-0.5 bg-blue-500/40 rounded" />{" "}
+            <span>imports</span>
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-5 h-0.5 bg-amber-500/50 rounded" /> <span>exports</span>
+            <div className="w-5 h-0.5 bg-amber-500/50 rounded" />{" "}
+            <span>exports</span>
           </div>
         </div>
       </div>
 
       {/* Stats overlay */}
       <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-10 bg-white/90 border border-border rounded-lg px-3 py-1.5 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
-        <span className="font-semibold">{graphData.nodes.length}</span> nodes ·{" "}
-        <span className="font-semibold">{graphData.links.length}</span> edges
+        <span className="font-semibold">{graphData.nodes.length}</span>
+        {canExpand && (
+          <span className="text-muted-foreground"> / {fullGraphData.nodes.length}</span>
+        )}
+        {" "}nodes ·{" "}
+        <span className="font-semibold">{graphData.links.length}</span>
+        {canExpand && (
+          <span className="text-muted-foreground"> / {fullGraphData.links.length}</span>
+        )}
+        {" "}edges
       </div>
+
+      {/* Expand controls — bottom center of graph */}
+      {canExpand && (
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 pointer-events-auto">
+          <div className="bg-white/95 border border-border rounded-xl px-5 py-3 backdrop-blur-sm shadow-lg flex flex-col items-center gap-2.5">
+            <span className="text-xs text-muted-foreground">
+              Showing <span className="font-semibold text-foreground">{visibleCount}</span> of <span className="font-semibold text-foreground">{fullGraphData.nodes.length}</span> nodes
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={expandGraph}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-500 text-white hover:bg-blue-600 transition-colors font-medium text-xs shadow-sm"
+                title="Load 100 more nodes"
+              >
+                <Plus className="w-3.5 h-3.5" /> Load More
+              </button>
+              <button
+                onClick={showAll}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-700 text-white hover:bg-slate-800 transition-colors font-medium text-xs shadow-sm"
+                title="Load all remaining nodes"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" /> Show All
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Zoom controls */}
       <div className="absolute bottom-2 right-2 sm:bottom-4 sm:right-4 z-10 flex flex-col gap-1 pointer-events-auto">
+        <DetailPanelToggle />
         <button
-          onClick={() => fgRef.current?.zoomToFit(400, 60)}
+          onClick={handleZoomToFit}
           className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Recenter"
         >
           <Locate className="w-4 h-4" />
         </button>
         <button
-          onClick={() => {
-            const fg = fgRef.current;
-            if (fg) fg.zoom(fg.zoom() * 1.5, 300);
-          }}
+          onClick={handleZoomIn}
           className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Zoom in"
         >
           <ZoomIn className="w-4 h-4" />
         </button>
         <button
-          onClick={() => {
-            const fg = fgRef.current;
-            if (fg) fg.zoom(fg.zoom() / 1.5, 300);
-          }}
+          onClick={handleZoomOut}
           className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
           title="Zoom out"
         >
           <ZoomOut className="w-4 h-4" />
         </button>
-        <div className="text-[9px] text-muted-foreground/50 text-center select-none mt-0.5 leading-tight">
-          Drag to pin<br />Right-click unpin
-        </div>
       </div>
     </div>
+  );
+}
+
+// ── Detail panel toggle button ────────────────────────────────────────────────
+
+function DetailPanelToggle() {
+  const { selectedNode, detailPanelOpen, toggleDetailPanel } = useWinGraphStore();
+  if (!selectedNode) return null;
+  return (
+    <button
+      onClick={toggleDetailPanel}
+      className="flex items-center justify-center w-8 h-8 rounded-lg bg-white/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+      title={detailPanelOpen ? "Hide details" : "Show details"}
+    >
+      {detailPanelOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+    </button>
   );
 }

@@ -110,7 +110,7 @@ export default function QueryBar() {
           />
         </div>
 
-        <CommandList className="max-h-none flex-1 overflow-y-auto">
+        <CommandList className="max-h-none flex-1 overflow-y-auto styled-scrollbar">
           <CommandEmpty className="py-6 text-center text-xs text-muted-foreground">
             No matching queries.
           </CommandEmpty>

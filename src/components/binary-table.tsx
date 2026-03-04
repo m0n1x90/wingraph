@@ -2,7 +2,7 @@
 
 import { useWinGraphStore } from "@/lib/store";
 import { Input } from "@/components/ui/input";
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import {
   Search,
   ArrowUpDown,
@@ -19,7 +19,11 @@ const typeConfig = {
   exe: { label: "EXE", color: "text-red-600 bg-red-50 border-red-200", icon: Monitor },
   dll: { label: "DLL", color: "text-blue-600 bg-blue-50 border-blue-200", icon: Cog },
   sys: { label: "SYS", color: "text-purple-600 bg-purple-50 border-purple-200", icon: Cpu },
+  ocx: { label: "OCX", color: "text-green-600 bg-green-50 border-green-200", icon: Cog },
 } as const;
+
+const ROW_HEIGHT = 52; // px per row
+const OVERSCAN = 8;    // extra rows above/below viewport
 
 export default function BinaryTable() {
   const { binaries, setCurrentQuery, runQuery, setSelectedNode, selectedNode } =
@@ -27,6 +31,9 @@ export default function BinaryTable() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortKey>("name");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewHeight, setViewHeight] = useState(600);
 
   const filtered = useMemo(() => {
     let list = [...binaries];
@@ -61,6 +68,31 @@ export default function BinaryTable() {
 
     return list;
   }, [binaries, search, sortBy, sortDir]);
+
+  // Virtualization: compute visible window
+  const totalHeight = filtered.length * ROW_HEIGHT;
+  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(
+    filtered.length,
+    Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + OVERSCAN
+  );
+  const visibleItems = filtered.slice(startIdx, endIdx);
+  const offsetTop = startIdx * ROW_HEIGHT;
+
+  const onScroll = useCallback(() => {
+    if (scrollRef.current) {
+      setScrollTop(scrollRef.current.scrollTop);
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setViewHeight(el.clientHeight);
+    const ro = new ResizeObserver(() => setViewHeight(el.clientHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const toggleSort = (col: SortKey) => {
     if (sortBy === col) {
@@ -121,68 +153,69 @@ export default function BinaryTable() {
 
       <div className="border-t" />
 
-      {/* Scrollable list */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="py-0.5">
-          {filtered.slice(0, 500).map((bin) => {
-            const config = typeConfig[bin.type as keyof typeof typeConfig] || typeConfig.dll;
-            const Icon = config.icon;
-            const isActive = selectedNode === bin.id;
+      {/* Virtualized scrollable list */}
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        className="flex-1 min-h-0 overflow-y-auto styled-scrollbar"
+      >
+        <div style={{ height: totalHeight, position: "relative" }}>
+          <div style={{ position: "absolute", top: offsetTop, left: 0, right: 0 }}>
+            {visibleItems.map((bin) => {
+              const config = typeConfig[bin.type as keyof typeof typeConfig] || typeConfig.dll;
+              const Icon = config.icon;
+              const isActive = selectedNode === bin.id;
 
-            return (
-              <button
-                key={bin.id}
-                onClick={() => {
-                  setSelectedNode(bin.id);
-                  setCurrentQuery(`SHOW BINARY ${bin.name}`);
-                  runQuery(`SHOW BINARY ${bin.name}`);
-                }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-accent group ${
-                  isActive ? "bg-accent" : ""
-                }`}
-              >
-                {/* Type icon */}
-                <div
-                  className={`flex items-center justify-center w-6 h-6 rounded border shrink-0 ${config.color}`}
+              return (
+                <button
+                  key={bin.id}
+                  onClick={() => {
+                    setSelectedNode(bin.id);
+                    setCurrentQuery(`SHOW BINARY ${bin.name}`);
+                    runQuery(`SHOW BINARY ${bin.name}`);
+                  }}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-accent group ${
+                    isActive ? "bg-accent" : ""
+                  }`}
+                  style={{ height: ROW_HEIGHT }}
                 >
-                  <Icon className="w-3 h-3" />
-                </div>
-
-                {/* Name + meta */}
-                <div className="flex-1 min-w-0">
+                  {/* Type icon */}
                   <div
-                    className={`text-xs font-mono truncate ${
-                      isActive ? "text-foreground font-medium" : "text-foreground/80 group-hover:text-foreground"
-                    }`}
+                    className={`flex items-center justify-center w-6 h-6 rounded border shrink-0 ${config.color}`}
                   >
-                    {bin.name}
+                    <Icon className="w-3 h-3" />
                   </div>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    <span className="text-[10px] text-muted-foreground">
-                      {bin.imports.length} imp
-                    </span>
-                    <span className="text-[10px] text-muted-foreground">
-                      {bin.exports.length} exp
-                    </span>
-                  </div>
-                </div>
 
-                {/* Type tag */}
-                <span
-                  className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${config.color}`}
-                >
-                  {config.label}
-                </span>
-              </button>
-            );
-          })}
+                  {/* Name + meta */}
+                  <div className="flex-1 min-w-0">
+                    <div
+                      className={`text-xs font-mono truncate ${
+                        isActive ? "text-foreground font-medium" : "text-foreground/80 group-hover:text-foreground"
+                      }`}
+                    >
+                      {bin.name}
+                    </div>
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <span className="text-[10px] text-muted-foreground">
+                        {bin.imports.length} imp
+                      </span>
+                      <span className="text-[10px] text-muted-foreground">
+                        {bin.exports.length} exp
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Type tag */}
+                  <span
+                    className={`text-[9px] font-semibold px-1.5 py-0.5 rounded border shrink-0 ${config.color}`}
+                  >
+                    {config.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-
-        {filtered.length > 500 && (
-          <p className="text-[11px] text-muted-foreground px-3 py-3 text-center border-t">
-            Showing first 500 of {filtered.length} — use search to narrow down.
-          </p>
-        )}
       </div>
     </div>
   );

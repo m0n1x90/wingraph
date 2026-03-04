@@ -2,6 +2,22 @@ import { create } from "zustand";
 import { WinBinary, WinGraphData, GraphData, QueryResult } from "./types";
 import { executeQuery, PREBUILT_QUERIES } from "./query-engine";
 
+// How many nodes to show initially / per expansion
+const INITIAL_BATCH = 150;
+const EXPAND_BATCH = 100;
+
+/** Build a subset of graphData that only includes the first `count` nodes
+ *  and only the links whose both endpoints are in that subset. */
+function sliceGraph(full: GraphData, count: number): GraphData {
+  if (count >= full.nodes.length) return full;
+  const subset = full.nodes.slice(0, count);
+  const ids = new Set(subset.map((n) => n.id));
+  const links = full.links.filter(
+    (l) => ids.has(l.source) && ids.has(l.target)
+  );
+  return { nodes: subset, links };
+}
+
 interface WinGraphStore {
   // Data
   binaries: WinBinary[];
@@ -10,9 +26,14 @@ interface WinGraphStore {
   dataError: string | null;
   loadData: () => Promise<void>;
 
-  // Graph
+  // Graph — visible subset + full result
   graphData: GraphData;
   setGraphData: (data: GraphData) => void;
+  fullGraphData: GraphData;
+  visibleCount: number;
+  canExpand: boolean;
+  expandGraph: () => void;
+  showAll: () => void;
 
   // Query
   queryHistory: string[];
@@ -24,6 +45,9 @@ interface WinGraphStore {
   // Selection
   selectedNode: string | null;
   setSelectedNode: (id: string | null) => void;
+  detailPanelOpen: boolean;
+  setDetailPanelOpen: (v: boolean) => void;
+  toggleDetailPanel: () => void;
 
   // UI state
   isLoading: boolean;
@@ -38,9 +62,17 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
   dataError: null,
   setBinaries: (binaries) => {
     set({ binaries, dataLoaded: true });
-    // Default to EXE imports — focused view showing executables and their DLL deps
     const result = executeQuery("SHOW EXE IMPORTS", binaries);
-    set({ graphData: result.graphData, queryResult: result, currentQuery: "SHOW EXE IMPORTS" });
+    const full = result.graphData;
+    const count = Math.min(INITIAL_BATCH, full.nodes.length);
+    set({
+      fullGraphData: full,
+      visibleCount: count,
+      graphData: sliceGraph(full, count),
+      canExpand: count < full.nodes.length,
+      queryResult: result,
+      currentQuery: "SHOW EXE IMPORTS",
+    });
   },
 
   loadData: async () => {
@@ -60,7 +92,27 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
   },
 
   graphData: { nodes: [], links: [] },
+  fullGraphData: { nodes: [], links: [] },
+  visibleCount: 0,
+  canExpand: false,
   setGraphData: (graphData) => set({ graphData }),
+  expandGraph: () => {
+    const { fullGraphData, visibleCount } = get();
+    const next = Math.min(visibleCount + EXPAND_BATCH, fullGraphData.nodes.length);
+    set({
+      visibleCount: next,
+      graphData: sliceGraph(fullGraphData, next),
+      canExpand: next < fullGraphData.nodes.length,
+    });
+  },
+  showAll: () => {
+    const { fullGraphData } = get();
+    set({
+      visibleCount: fullGraphData.nodes.length,
+      graphData: fullGraphData,
+      canExpand: false,
+    });
+  },
 
   queryHistory: [],
   currentQuery: "",
@@ -69,8 +121,13 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
     const { binaries, queryHistory } = get();
     if (!binaries.length) return;
     const result = executeQuery(query, binaries);
+    const full = result.graphData;
+    const count = Math.min(INITIAL_BATCH, full.nodes.length);
     set({
-      graphData: result.graphData,
+      fullGraphData: full,
+      visibleCount: count,
+      graphData: sliceGraph(full, count),
+      canExpand: count < full.nodes.length,
       queryResult: result,
       currentQuery: query,
       queryHistory: [query, ...queryHistory.filter(q => q !== query)].slice(0, 50),
@@ -79,7 +136,10 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
   setCurrentQuery: (currentQuery) => set({ currentQuery }),
 
   selectedNode: null,
-  setSelectedNode: (selectedNode) => set({ selectedNode }),
+  setSelectedNode: (selectedNode) => set({ selectedNode, ...(selectedNode ? { detailPanelOpen: true } : {}) }),
+  detailPanelOpen: true,
+  setDetailPanelOpen: (detailPanelOpen) => set({ detailPanelOpen }),
+  toggleDetailPanel: () => set((s) => ({ detailPanelOpen: !s.detailPanelOpen })),
 
   isLoading: false,
   setIsLoading: (isLoading) => set({ isLoading }),

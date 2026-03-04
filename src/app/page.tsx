@@ -62,6 +62,7 @@ export default function Home() {
     binaries,
     isLoading,
     selectedNode,
+    detailPanelOpen,
     dataLoaded,
     dataError,
     loadData,
@@ -86,8 +87,8 @@ export default function Home() {
       {/* ── Left Sidebar ── */}
       <Sidebar collapsible="offcanvas" className="border-r">
         <SidebarHeader className="h-12 flex flex-row items-center gap-2.5 px-4 border-b bg-muted/30">
-          <div className="flex items-center justify-center w-7 h-7 rounded-md bg-blue-600 text-white">
-            <Radar className="w-4 h-4" />
+          <div className="flex items-center justify-center w-7 h-7 rounded-md text-white">
+            <Radar className="w-4 h-4 text-amber-500" />
           </div>
           <div className="flex flex-col">
             <span className="font-semibold text-sm leading-none tracking-tight">WinGraph</span>
@@ -100,7 +101,7 @@ export default function Home() {
       </Sidebar>
 
       {/* ── Main area ── */}
-      <SidebarInset className="overflow-hidden">
+      <SidebarInset className="overflow-hidden min-h-0 max-h-screen">
         {/* Top header bar */}
         <header className="flex items-center h-12 shrink-0 border-b bg-background px-3 gap-2">
           <SidebarTrigger className="-ml-1" />
@@ -154,9 +155,9 @@ export default function Home() {
         </header>
 
         {/* Content area: graph + optional right detail panel */}
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Graph */}
-          <div className="flex-1 flex relative overflow-hidden">
+          <div className="flex-1 flex min-h-0 relative overflow-hidden">
             {isLoading && !dataLoaded ? (
               <div className="flex-1 flex items-center justify-center">
                 <div className="text-center">
@@ -190,8 +191,8 @@ export default function Home() {
           </div>
 
           {/* Right detail panel - desktop */}
-          {selectedNode && (
-            <aside className="w-80 border-l bg-sidebar shrink-0 hidden lg:block overflow-y-auto">
+          {selectedNode && detailPanelOpen && (
+            <aside className="w-90 h-full border-l bg-sidebar shrink-0 hidden lg:flex lg:flex-col overflow-hidden">
               <NodeDetail />
             </aside>
           )}
