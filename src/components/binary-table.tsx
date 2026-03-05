@@ -26,7 +26,7 @@ const ROW_HEIGHT = 52; // px per row
 const OVERSCAN = 8;    // extra rows above/below viewport
 
 export default function BinaryTable() {
-  const { binaries, setCurrentQuery, runQuery, setSelectedNode, selectedNode } =
+  const { binaries, showBinary, setSelectedNode, selectedNode } =
     useWinGraphStore();
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortKey>("name");
@@ -171,8 +171,7 @@ export default function BinaryTable() {
                   key={bin.id}
                   onClick={() => {
                     setSelectedNode(bin.id);
-                    setCurrentQuery(`SHOW BINARY ${bin.name}`);
-                    runQuery(`SHOW BINARY ${bin.name}`);
+                    showBinary(bin.id);
                   }}
                   className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-accent group ${
                     isActive ? "bg-accent" : ""

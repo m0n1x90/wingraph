@@ -322,15 +322,25 @@ function querySharedImports(binaries: WinBinary[]): QueryResult {
 
 function queryIsolated(binaries: WinBinary[]): QueryResult {
   ensureIndex(binaries);
-  const imported = new Set<string>();
+  const binIds = new Set(binaries.map(b => b.id));
+
+  // Set of DLL ids that are imported by at least one other binary
+  const importedByOthers = new Set<string>();
   for (const bin of binaries) {
     for (const imp of bin.imports) {
-      imported.add(imp.dll.toLowerCase());
+      importedByOthers.add(imp.dll.toLowerCase());
     }
   }
-  const isolated = binaries.filter(b => !imported.has(b.id) && b.type !== "exe");
+
+  // Truly isolated = not imported by anyone AND doesn't import any binary in the dataset
+  const isolated = binaries.filter(b => {
+    if (b.type === "exe") return false;
+    const isImported = importedByOthers.has(b.id);
+    const importsKnown = b.imports.some(imp => binIds.has(imp.dll.toLowerCase()));
+    return !isImported && !importsKnown;
+  });
   const nodes: GraphNode[] = isolated.map(b => makeBinaryNode(b));
-  return { query: "SHOW ISOLATED", graphData: { nodes, links: [] }, summary: `${isolated.length} binaries not imported by any other binary`, count: isolated.length };
+  return { query: "SHOW ISOLATED", graphData: { nodes, links: [] }, summary: `${isolated.length} truly isolated binaries (no graph connections)`, count: isolated.length };
 }
 
 function queryCircular(binaries: WinBinary[]): QueryResult {

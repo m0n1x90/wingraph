@@ -5,9 +5,7 @@ import { useWinGraphStore } from "@/lib/store";
 import GraphView from "@/components/graph-view";
 import QueryBar from "@/components/query-bar";
 import NodeDetail from "@/components/node-detail";
-import BinaryTable from "@/components/binary-table";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -28,33 +26,15 @@ import {
 import {
   Database,
   Network,
-  Table2,
   Loader2,
   AlertCircle,
   RefreshCw,
   Radar,
 } from "lucide-react";
 
-// ── Left sidebar content (used in both Sidebar and mobile Sheet) ──
+// ── Left sidebar content ──
 function QuerySidebarContent() {
-  return (
-    <Tabs defaultValue="query" className="flex flex-col flex-1 min-h-0">
-      <TabsList className="w-full rounded-none bg-muted/50 h-10 shrink-0 border-b px-1">
-        <TabsTrigger value="query" className="text-xs gap-1.5 flex-1 data-[state=active]:bg-background data-[state=active]:shadow-sm">
-          <Network className="w-3.5 h-3.5" /> Queries
-        </TabsTrigger>
-        <TabsTrigger value="table" className="text-xs gap-1.5 flex-1 data-[state=active]:bg-background data-[state=active]:shadow-sm">
-          <Table2 className="w-3.5 h-3.5" /> Table
-        </TabsTrigger>
-      </TabsList>
-      <TabsContent value="query" className="flex-1 m-0 min-h-0 overflow-hidden">
-        <QueryBar />
-      </TabsContent>
-      <TabsContent value="table" className="flex-1 m-0 min-h-0 overflow-hidden">
-        <BinaryTable />
-      </TabsContent>
-    </Tabs>
-  );
+  return <QueryBar />;
 }
 
 export default function Home() {

@@ -1,30 +1,27 @@
 "use client";
 
-import { useState, useRef, KeyboardEvent } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import { useWinGraphStore, PREBUILT_QUERIES } from "@/lib/store";
-import { Badge } from "@/components/ui/badge";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandItem,
-  CommandList,
-  CommandSeparator,
-} from "@/components/ui/command";
+import type { FunctionSearchResult } from "@/lib/store";
 import {
   Search,
-  Play,
-  Clock,
-  Zap,
   FileSearch,
   Link2,
   AlertTriangle,
+  Zap,
   Target,
-  Sparkles,
-  CornerDownLeft,
+  ChevronRight,
+  X,
+  Pin,
+  PinOff,
+  Braces,
+  Box,
+  Trash2,
 } from "lucide-react";
 
-const categoryIcons: Record<string, React.ReactNode> = {
+const MAX_PINNED = 3;
+
+const analysisIcons: Record<string, React.ReactNode> = {
   Overview: <Zap className="w-3.5 h-3.5" />,
   Dependencies: <Link2 className="w-3.5 h-3.5" />,
   Analysis: <AlertTriangle className="w-3.5 h-3.5" />,
@@ -32,27 +29,177 @@ const categoryIcons: Record<string, React.ReactNode> = {
 };
 
 export default function QueryBar() {
-  const { currentQuery, setCurrentQuery, runQuery, queryResult, queryHistory, binaries } =
-    useWinGraphStore();
-  const [filter, setFilter] = useState("");
-  const [inputFocused, setInputFocused] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const {
+    searchTerm,
+    setSearchTerm,
+    filteredBinaries,
+    showBinary,
+    runAnalysis,
+    queryResult,
+    binaries,
+    functionSearchTerm,
+    functionResults,
+    searchFunctions,
+    pinnedNodes,
+    pinNode,
+    unpinNode,
+    clearPinnedNodes,
+    buildPinnedGraph,
+    runQuery,
+  } = useWinGraphStore();
 
-  const categories = [...new Set(PREBUILT_QUERIES.map((q) => q.category))];
+  const [mode, setMode] = useState<"binary" | "function">("binary");
+  const [inputFocused, setInputFocused] = useState(false);
+  const [localFuncTerm, setLocalFuncTerm] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const noData = binaries.length === 0;
 
-  const handleRun = () => {
-    if (currentQuery.trim()) runQuery(currentQuery.trim());
+  // Sync local function term when store changes (e.g. clear)
+  useEffect(() => {
+    setLocalFuncTerm(functionSearchTerm);
+  }, [functionSearchTerm]);
+
+  // Binary search — filter sidebar list only (no graph change until selection)
+  const handleBinarySearch = useCallback(
+    (value: string) => {
+      setSearchTerm(value);
+    },
+    [setSearchTerm]
+  );
+
+  // Function search — instant local update, debounced store search
+  const handleFunctionSearch = useCallback(
+    (value: string) => {
+      setLocalFuncTerm(value);
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        searchFunctions(value);
+      }, 400);
+    },
+    [searchFunctions]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
+
+  const clearSearch = () => {
+    if (mode === "binary") {
+      setSearchTerm("");
+    } else {
+      setLocalFuncTerm("");
+      searchFunctions("");
+    }
   };
 
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") handleRun();
+  const currentTerm = mode === "binary" ? searchTerm : localFuncTerm;
+
+  const canPin = pinnedNodes.length < MAX_PINNED;
+
+  const handlePinBinary = (binId: string) => {
+    pinNode(binId);
   };
+
+  const handlePinFunction = (funcName: string) => {
+    const funcId = `func:${funcName.toLowerCase()}`;
+    pinNode(funcId);
+  };
+
+  // Analysis queries (non-parametrized ones)
+  const analysisQueries = PREBUILT_QUERIES.filter((q) => !q.query.endsWith(" "));
+
+  // Limit displayed results
+  const displayedBinaries = filteredBinaries.slice(0, 50);
 
   return (
     <div className="flex flex-col h-full">
-      {/* Query Input */}
-      <div className="px-3 pt-3 pb-2.5 border-b space-y-2">
+      {/* Pinned nodes basket */}
+      {pinnedNodes.length > 0 && (
+        <div className="px-3 pt-2.5 pb-1.5 border-b bg-muted/20">
+          <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+              <Pin className="w-3 h-3" />
+              Pinned ({pinnedNodes.length}/{MAX_PINNED})
+            </div>
+            <button
+              onClick={clearPinnedNodes}
+              className="text-[10px] text-muted-foreground hover:text-destructive transition-colors flex items-center gap-0.5"
+              title="Clear all pinned"
+            >
+              <Trash2 className="w-2.5 h-2.5" />
+            </button>
+          </div>
+          <div className="space-y-1">
+            {pinnedNodes.map((nodeId) => {
+              const isFunc = nodeId.startsWith("func:");
+              const label = isFunc ? nodeId.replace("func:", "") : nodeId;
+              const bin = !isFunc ? binaries.find((b) => b.id === nodeId) : null;
+              return (
+                <div
+                  key={nodeId}
+                  className="flex items-center gap-1.5 bg-background rounded-md px-2 py-1.5 border border-border/50 group"
+                >
+                  {isFunc ? (
+                    <Braces className="w-3 h-3 text-amber-500 shrink-0" />
+                  ) : (
+                    <BinaryTypeIcon type={bin?.type || "dll"} />
+                  )}
+                  <span className="text-[11px] font-medium truncate flex-1 min-w-0">
+                    {label}
+                  </span>
+                  <button
+                    onClick={() => unpinNode(nodeId)}
+                    className="p-0.5 rounded hover:bg-destructive/20 transition-colors opacity-0 group-hover:opacity-100"
+                    title="Unpin"
+                  >
+                    <PinOff className="w-3 h-3 text-muted-foreground hover:text-destructive" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <button
+            onClick={buildPinnedGraph}
+            className="w-full mt-1.5 py-1.5 rounded-md text-[11px] font-medium bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+          >
+            Show Combined Graph
+          </button>
+        </div>
+      )}
+
+      {/* Search mode tabs + input */}
+      <div className="px-3 pt-2.5 pb-2 border-b space-y-2">
+        {/* Mode toggle */}
+        <div className="flex rounded-lg bg-muted/50 p-0.5">
+          <button
+            onClick={() => setMode("binary")}
+            className={`flex-1 flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all ${
+              mode === "binary"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Box className="w-3 h-3" />
+            Binaries
+          </button>
+          <button
+            onClick={() => setMode("function")}
+            className={`flex-1 flex items-center justify-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-all ${
+              mode === "function"
+                ? "bg-background text-foreground shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Braces className="w-3 h-3" />
+            Functions
+          </button>
+        </div>
+
+        {/* Search input */}
         <div
           className={`flex items-center rounded-lg border bg-background transition-shadow ${
             inputFocused
@@ -64,24 +211,33 @@ export default function QueryBar() {
             <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
             <input
               ref={inputRef}
-              value={currentQuery}
-              onChange={(e) => setCurrentQuery(e.target.value)}
-              onKeyDown={handleKeyDown}
+              value={currentTerm}
+              onChange={(e) =>
+                mode === "binary"
+                  ? handleBinarySearch(e.target.value)
+                  : handleFunctionSearch(e.target.value)
+              }
               onFocus={() => setInputFocused(true)}
               onBlur={() => setInputFocused(false)}
-              placeholder={noData ? "Loading..." : "SHOW EXE IMPORTS"}
-              className="flex-1 min-w-0 bg-transparent text-xs font-mono h-8 outline-none placeholder:text-muted-foreground/60 text-foreground"
+              placeholder={
+                noData
+                  ? "Loading..."
+                  : mode === "binary"
+                  ? "Search binaries..."
+                  : "Search functions... (e.g. CreateFile)"
+              }
+              className="flex-1 min-w-0 bg-transparent text-xs h-8 outline-none placeholder:text-muted-foreground/60 text-foreground"
               disabled={noData}
             />
+            {currentTerm && (
+              <button
+                onClick={clearSearch}
+                className="p-0.5 rounded hover:bg-muted transition-colors"
+              >
+                <X className="w-3 h-3 text-muted-foreground" />
+              </button>
+            )}
           </div>
-          <button
-            onClick={handleRun}
-            disabled={noData || !currentQuery.trim()}
-            className="flex items-center justify-center w-8 h-8 shrink-0 rounded-r-lg border-l transition-colors disabled:opacity-30 disabled:pointer-events-none bg-blue-600 text-white hover:bg-blue-700 active:bg-blue-800"
-            title="Run query"
-          >
-            <Play className="w-3.5 h-3.5" />
-          </button>
         </div>
 
         {queryResult && (
@@ -90,115 +246,222 @@ export default function QueryBar() {
             <span className="truncate">{queryResult.summary}</span>
           </div>
         )}
+      </div>
 
-        {!queryResult && !noData && (
-          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground/50">
-            <CornerDownLeft className="w-3 h-3 shrink-0" />
-            <span>Enter to run query</span>
+      {/* Results panel */}
+      <div className="flex-1 min-h-0 overflow-y-auto styled-scrollbar">
+        {mode === "binary" ? (
+          /* ── Binary search results ── */
+          searchTerm.trim() ? (
+            <div className="py-1">
+              {displayedBinaries.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  No binaries match &quot;{searchTerm}&quot;
+                </div>
+              ) : (
+                <>
+                  <div className="px-3 py-1.5 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+                    {filteredBinaries.length} result
+                    {filteredBinaries.length !== 1 ? "s" : ""}
+                  </div>
+                  {displayedBinaries.map((bin) => {
+                    const isPinned = pinnedNodes.includes(bin.id);
+                    return (
+                      <div
+                        key={bin.id}
+                        className="flex items-center gap-1 w-full px-3 py-1.5 hover:bg-accent transition-colors group"
+                      >
+                        <button
+                          onClick={() => showBinary(bin.id)}
+                          className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                        >
+                          <BinaryTypeIcon type={bin.type} />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-medium truncate">
+                              {bin.name}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {bin.imports.length} imports ·{" "}
+                              {bin.exports.length} exports
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          onClick={() =>
+                            isPinned ? unpinNode(bin.id) : handlePinBinary(bin.id)
+                          }
+                          disabled={!isPinned && !canPin}
+                          className={`p-1 rounded transition-all shrink-0 ${
+                            isPinned
+                              ? "text-blue-500 hover:text-destructive"
+                              : "text-muted-foreground/40 hover:text-blue-500 opacity-0 group-hover:opacity-100"
+                          } disabled:opacity-20 disabled:pointer-events-none`}
+                          title={isPinned ? "Unpin" : canPin ? "Pin node" : "Max 3 pinned"}
+                        >
+                          {isPinned ? (
+                            <PinOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <ChevronRight className="w-3 h-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                      </div>
+                    );
+                  })}
+                  {filteredBinaries.length > 50 && (
+                    <div className="px-3 py-2 text-[10px] text-muted-foreground text-center">
+                      +{filteredBinaries.length - 50} more...
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
+            /* ── Default: analysis shortcuts ── */
+            <div className="py-1">
+              <div className="px-3 py-1.5 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+                Analysis
+              </div>
+              {analysisQueries.map((pq) => (
+                <button
+                  key={pq.id}
+                  onClick={() => runAnalysis(pq.id)}
+                  disabled={noData}
+                  className="flex items-start gap-2 w-full px-3 py-2 text-left hover:bg-accent transition-colors group"
+                >
+                  <span className="mt-0.5 text-muted-foreground">
+                    {analysisIcons[pq.category] || (
+                      <Zap className="w-3.5 h-3.5" />
+                    )}
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-medium">{pq.name}</div>
+                    <div className="text-[10px] text-muted-foreground leading-tight">
+                      {pq.description}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )
+        ) : (
+          /* ── Function search results ── */
+          <div className="py-1">
+            {localFuncTerm.trim() ? (
+              functionResults.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                  {localFuncTerm !== functionSearchTerm
+                    ? "Searching\u2026"
+                    : <>No functions match &quot;{functionSearchTerm}&quot;</>
+                  }
+                </div>
+              ) : (
+                <>
+                  <div className="px-3 py-1.5 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+                    {functionResults.length} function
+                    {functionResults.length !== 1 ? "s" : ""}
+                  </div>
+                  {functionResults.map((fn) => {
+                    const funcId = `func:${fn.name}`;
+                    const isPinned = pinnedNodes.includes(funcId);
+                    const totalRefs =
+                      fn.exportedBy.length + fn.importedBy.length;
+                    return (
+                      <div
+                        key={fn.name}
+                        className="flex items-center gap-1 w-full px-3 py-1.5 hover:bg-accent transition-colors group"
+                      >
+                        <button
+                          onClick={() =>
+                            runQuery(`FIND FUNCTION ${fn.name}`)
+                          }
+                          className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                        >
+                          <Braces className="w-4 h-4 text-amber-500 shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-xs font-mono font-medium truncate">
+                              {fn.name}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {fn.exportedBy.length} exporter
+                              {fn.exportedBy.length !== 1 ? "s" : ""} ·{" "}
+                              {fn.importedBy.length} importer
+                              {fn.importedBy.length !== 1 ? "s" : ""}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          onClick={() =>
+                            isPinned
+                              ? unpinNode(funcId)
+                              : handlePinFunction(fn.name)
+                          }
+                          disabled={!isPinned && !canPin}
+                          className={`p-1 rounded transition-all shrink-0 ${
+                            isPinned
+                              ? "text-blue-500 hover:text-destructive"
+                              : "text-muted-foreground/40 hover:text-blue-500 opacity-0 group-hover:opacity-100"
+                          } disabled:opacity-20 disabled:pointer-events-none`}
+                          title={
+                            isPinned
+                              ? "Unpin"
+                              : canPin
+                              ? "Pin function"
+                              : "Max 3 pinned"
+                          }
+                        >
+                          {isPinned ? (
+                            <PinOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Pin className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <ChevronRight className="w-3 h-3 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                      </div>
+                    );
+                  })}
+                </>
+              )
+            ) : (
+              <div className="px-3 py-8 text-center text-xs text-muted-foreground">
+                <Braces className="w-6 h-6 mx-auto mb-2 opacity-40" />
+                <p>Search for a function name</p>
+                <p className="text-[10px] mt-1 text-muted-foreground/60">
+                  e.g. CreateFileW, malloc, RegOpenKeyExW
+                </p>
+              </div>
+            )}
           </div>
         )}
       </div>
+    </div>
+  );
+}
 
-      <Command className="flex-1 min-h-0 rounded-none border-0 bg-transparent" shouldFilter={true}>
-        <div className="flex items-center gap-2 border-b px-3 h-8">
-          <Sparkles className="w-3 h-3 shrink-0 text-muted-foreground" />
-          <input
-            placeholder="Search queries..."
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
-          />
-        </div>
+// ── Tiny colored icon for binary type ─────────────────────────────────────────
 
-        <CommandList className="max-h-none flex-1 overflow-y-auto styled-scrollbar">
-          <CommandEmpty className="py-6 text-center text-xs text-muted-foreground">
-            No matching queries.
-          </CommandEmpty>
-
-          {categories.map((cat) => {
-            const queries = PREBUILT_QUERIES.filter((q) => q.category === cat);
-            const filtered = filter
-              ? queries.filter(
-                  (q) =>
-                    q.name.toLowerCase().includes(filter.toLowerCase()) ||
-                    q.description.toLowerCase().includes(filter.toLowerCase()) ||
-                    q.query.toLowerCase().includes(filter.toLowerCase())
-                )
-              : queries;
-            if (filtered.length === 0) return null;
-
-            return (
-              <CommandGroup
-                key={cat}
-                heading={
-                  <span className="flex items-center gap-1.5">
-                    {categoryIcons[cat]}
-                    {cat}
-                  </span>
-                }
-              >
-                {filtered.map((pq) => (
-                  <CommandItem
-                    key={pq.id}
-                    value={`${pq.name} ${pq.description} ${pq.query}`}
-                    onSelect={() => {
-                      setCurrentQuery(pq.query);
-                      if (!pq.query.endsWith(" ")) {
-                        runQuery(pq.query);
-                      } else {
-                        inputRef.current?.focus();
-                      }
-                    }}
-                    disabled={noData}
-                    className="flex flex-col items-start gap-0.5 py-2 px-3 cursor-pointer rounded-none"
-                  >
-                    <div className="flex items-center gap-2 w-full">
-                      <span className="text-xs font-medium">{pq.name}</span>
-                      {pq.query.endsWith(" ") && (
-                        <Badge variant="outline" className="text-[9px] h-4 ml-auto font-normal">
-                          needs input
-                        </Badge>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-muted-foreground leading-tight">
-                      {pq.description}
-                    </span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            );
-          })}
-
-          {queryHistory.length > 0 && (
-            <>
-              <CommandSeparator />
-              <CommandGroup
-                heading={
-                  <span className="flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    Recent
-                  </span>
-                }
-              >
-                {queryHistory.slice(0, 5).map((q, i) => (
-                  <CommandItem
-                    key={i}
-                    value={`history ${q}`}
-                    onSelect={() => {
-                      setCurrentQuery(q);
-                      runQuery(q);
-                    }}
-                    className="cursor-pointer"
-                  >
-                    <Clock className="w-3 h-3 mr-2 opacity-40 shrink-0" />
-                    <span className="font-mono text-xs truncate">{q}</span>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            </>
-          )}
-        </CommandList>
-      </Command>
+function BinaryTypeIcon({ type }: { type: string }) {
+  const colors: Record<string, string> = {
+    exe: "bg-red-500",
+    dll: "bg-blue-500",
+    sys: "bg-violet-500",
+    ocx: "bg-emerald-500",
+    other: "bg-slate-500",
+  };
+  const letters: Record<string, string> = {
+    exe: "E",
+    dll: "D",
+    sys: "S",
+    ocx: "O",
+    other: "B",
+  };
+  return (
+    <div
+      className={`flex items-center justify-center w-5 h-5 rounded-full ${
+        colors[type] || colors.other
+      } text-white text-[9px] font-bold shrink-0`}
+    >
+      {letters[type] || "B"}
     </div>
   );
 }

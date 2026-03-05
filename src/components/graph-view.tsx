@@ -36,6 +36,11 @@ interface SimLink extends d3.SimulationLinkDatum<SimNode> {
 const NODE_RADIUS = 18;
 const FUNC_RADIUS = 12;
 
+/** Pre-computed icon for each binary type — avoid switch in hot loop */
+const ICON_MAP: Record<string, string> = {
+  exe: "E", dll: "D", sys: "S", ocx: "O", other: "B", function: "f",
+};
+
 /** BloodHound-style: flat circle with a 1-2 char icon centred inside */
 function drawBHNode(
   ctx: CanvasRenderingContext2D,
@@ -84,25 +89,14 @@ function drawBHNode(
   ctx.font = `bold ${fs}px 'Segoe UI', system-ui, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  let icon = "";
-  if (isFunc) {
-    icon = "f";
-  } else {
-    switch (node.binaryType) {
-      case "exe": icon = "E"; break;
-      case "dll": icon = "D"; break;
-      case "sys": icon = "S"; break;
-      case "ocx": icon = "O"; break;
-      default: icon = "B";
-    }
-  }
+  const icon = isFunc ? "f" : (ICON_MAP[node.binaryType || "other"] || "B");
   ctx.fillText(icon, node.x, node.y + 1);
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function GraphView() {
-  const { graphData, setSelectedNode, selectedNode, fullGraphData, canExpand, expandGraph, showAll, visibleCount, expandNodeImports, expandNodeExports } = useWinGraphStore();
+  const { graphData, setSelectedNode, selectedNode, fullGraphData, canExpand, expandGraph, showAll, visibleCount, expandNodeImports, expandNodeExports, pinnedNodes } = useWinGraphStore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -113,7 +107,6 @@ export default function GraphView() {
   const linksRef = useRef<SimLink[]>([]);
   const hoveredIdRef = useRef<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
-  // (clusters removed — BloodHound style uses open graph)
   const zoomBehaviorRef = useRef<d3.ZoomBehavior<HTMLCanvasElement, unknown> | null>(null);
   const canvasSelRef = useRef<d3.Selection<HTMLCanvasElement, unknown, null, undefined> | null>(null);
   const dimensionsRef = useRef({ width: 800, height: 600 });
@@ -121,13 +114,29 @@ export default function GraphView() {
   const drawRafRef = useRef<number>(0);
   /** Survives cleanup so the next effect can detect expand vs fresh query */
   const prevNodePositionsRef = useRef<Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>>(new Map());
+  /** Pre-computed adjacency: nodeId → Set<nodeId> for O(1) neighbor lookup */
+  const adjMapRef = useRef<Map<string, Set<string>>>(new Map());
+  /** Edge weight cache: "srcId\0tgtId" → function count — used for edge thickness */
+  const edgeWeightRef = useRef<Map<string, number>>(new Map());
+  /** Tick counter for throttled quadtree rebuild */
+  const tickCountRef = useRef(0);
+  /** Hovered link index for edge tooltip */
+  const hoveredLinkRef = useRef<number>(-1);
+  /** Off-screen canvas for double-buffering */
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null);
+  /** Dirty flag — only draw when something changed */
+  const needsDrawRef = useRef(true);
+  /** Set of pinned node ids for draw-time indicators */
+  const pinnedSetRef = useRef<Set<string>>(new Set());
 
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string; nodeName: string; isPinned: boolean } | null>(null);
+  const [edgeTooltip, setEdgeTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
 
   // Sync state → refs
   selectedIdRef.current = selectedNode;
   dimensionsRef.current = dimensions;
+  pinnedSetRef.current = new Set(pinnedNodes);
 
   // ── Resize observer ─────────────────────────────────────────────────────────
 
@@ -142,7 +151,7 @@ export default function GraphView() {
     return () => ro.disconnect();
   }, []);
 
-  // ── Canvas physical sizing (retina-aware) ───────────────────────────────────
+  // ── Canvas physical sizing (retina-aware) + off-screen canvas ───────────────
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -150,6 +159,14 @@ export default function GraphView() {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = dimensions.width * dpr;
     canvas.height = dimensions.height * dpr;
+
+    // Create / resize off-screen canvas for double-buffering
+    if (!offscreenRef.current) {
+      offscreenRef.current = document.createElement("canvas");
+    }
+    offscreenRef.current.width = canvas.width;
+    offscreenRef.current.height = canvas.height;
+    needsDrawRef.current = true;
   }, [dimensions]);
 
   // ── Hit detection via quadtree (O(log n)) ────────────────────────────────
@@ -188,17 +205,18 @@ export default function GraphView() {
     return best;
   }, []);
 
-  // ── Draw (BloodHound style — clean flat nodes, straight edges, always labels) ─
+  // ── Draw (BloodHound style — double-buffered, batched, O(1) neighbor lookup) ─
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const offscreen = offscreenRef.current;
+    if (!canvas || !offscreen) return;
+    const ctx = offscreen.getContext("2d");
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
-    const w = canvas.width / dpr;
-    const h = canvas.height / dpr;
+    const w = offscreen.width / dpr;
+    const h = offscreen.height / dpr;
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -218,20 +236,19 @@ export default function GraphView() {
     const hovId = hoveredIdRef.current;
     const k = tf.k;
 
-    // ── Neighbor set for selection highlighting ─────────────────────────────
+    // ── Neighbor set for selection highlighting (O(1) via adjacency map) ────
     const hasSelection = !!selId;
     const neighborSet = new Set<string>();
     const relatedLinkIndices = new Set<number>();
     if (hasSelection) {
       neighborSet.add(selId);
+      const adj = adjMapRef.current.get(selId);
+      if (adj) for (const nid of adj) neighborSet.add(nid);
+      // Mark related link indices
       for (let i = 0; i < links.length; i++) {
         const src = (links[i].source as SimNode).id ?? links[i].source;
         const tgt = (links[i].target as SimNode).id ?? links[i].target;
-        if (src === selId || tgt === selId) {
-          neighborSet.add(src as string);
-          neighborSet.add(tgt as string);
-          relatedLinkIndices.add(i);
-        }
+        if (src === selId || tgt === selId) relatedLinkIndices.add(i);
       }
     }
 
@@ -249,7 +266,14 @@ export default function GraphView() {
     const showFuncLabels = k > 0.8;
     const showArrows = k > 0.2;
 
-    // ── Edges (straight lines with arrowheads) ──────────────────────────────
+    // ── Edges (batched by style: dimmed → normal imports → normal exports → related) ─
+
+    // Separate links into buckets to minimize ctx state changes
+    const dimmedLinks: number[] = [];
+    const normalImports: number[] = [];
+    const normalExports: number[] = [];
+    const relatedImports: number[] = [];
+    const relatedExports: number[] = [];
 
     for (let li = 0; li < links.length; li++) {
       const link = links[li];
@@ -258,81 +282,159 @@ export default function GraphView() {
       if (!src || !tgt || typeof src.x !== "number" || typeof tgt.x !== "number") continue;
       if (!inView(src.x, src.y) && !inView(tgt.x, tgt.y)) continue;
 
-      const isExp = link.type === "exports";
       const isRelated = hasSelection && relatedLinkIndices.has(li);
       const isDimmed = hasSelection && !isRelated;
+      const isExp = link.type === "exports";
 
-      const dx = tgt.x - src.x;
-      const dy = tgt.y - src.y;
-      const len = Math.sqrt(dx * dx + dy * dy);
-      if (len < 1) continue;
-      const ux = dx / len;
-      const uy = dy / len;
-
-      // Shorten line to stop at node edge
-      const srcR = src.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
-      const tgtR = tgt.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
-      const sx = src.x + ux * srcR;
-      const sy = src.y + uy * srcR;
-      const ex = tgt.x - ux * (tgtR + 6); // 6px gap for arrowhead
-      const ey = tgt.y - uy * (tgtR + 6);
-
-      // Line
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(ex, ey);
-      if (isDimmed) {
-        ctx.strokeStyle = "rgba(255,255,255,0.06)";
-        ctx.lineWidth = 0.5;
-      } else if (isRelated) {
-        ctx.strokeStyle = isExp ? "rgba(245,158,11,0.85)" : "rgba(96,165,250,0.8)";
-        ctx.lineWidth = 2;
-      } else {
-        ctx.strokeStyle = isExp ? "rgba(217,119,6,0.35)" : "rgba(96,165,250,0.2)";
-        ctx.lineWidth = 1;
-      }
-      ctx.stroke();
-
-      // Arrowhead
-      if (showArrows && !isDimmed) {
-        const arrW = 4;
-        const arrH = 7;
-        ctx.beginPath();
-        ctx.moveTo(ex + ux * arrH, ey + uy * arrH);
-        ctx.lineTo(ex - uy * arrW, ey + ux * arrW);
-        ctx.lineTo(ex + uy * arrW, ey - ux * arrW);
-        ctx.closePath();
-        ctx.fillStyle = isRelated
-          ? (isExp ? "rgba(245,158,11,0.9)" : "rgba(96,165,250,0.85)")
-          : (isExp ? "rgba(217,119,6,0.5)" : "rgba(96,165,250,0.35)");
-        ctx.fill();
-      }
+      if (isDimmed) dimmedLinks.push(li);
+      else if (isRelated) (isExp ? relatedExports : relatedImports).push(li);
+      else (isExp ? normalExports : normalImports).push(li);
     }
 
-    // ── Nodes ────────────────────────────────────────────────────────────────
+    // Helper to draw a batch of edges with one style
+    const drawEdgeBatch = (indices: number[], strokeStyle: string, lineWidth: number, arrowFill: string) => {
+      if (indices.length === 0) return;
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+
+      for (const li of indices) {
+        const link = links[li];
+        const src = link.source as SimNode;
+        const tgt = link.target as SimNode;
+        const dx = tgt.x - src.x;
+        const dy = tgt.y - src.y;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len < 1) continue;
+        const ux = dx / len;
+        const uy = dy / len;
+
+        const srcR = src.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+        const tgtR = tgt.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+        const sx = src.x + ux * srcR;
+        const sy = src.y + uy * srcR;
+        const ex = tgt.x - ux * (tgtR + 6);
+        const ey = tgt.y - uy * (tgtR + 6);
+
+        // Edge thickness by weight (function count)
+        const wKey = `${src.id}\0${tgt.id}`;
+        const weight = edgeWeightRef.current.get(wKey) || 1;
+        const wLine = lineWidth + Math.min(weight * 0.15, 2);
+        if (wLine !== lineWidth) ctx.lineWidth = wLine;
+
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        if (wLine !== lineWidth) ctx.lineWidth = lineWidth;
+
+        // Arrowhead
+        if (showArrows && arrowFill) {
+          const arrW = 4;
+          const arrH = 7;
+          ctx.beginPath();
+          ctx.moveTo(ex + ux * arrH, ey + uy * arrH);
+          ctx.lineTo(ex - uy * arrW, ey + ux * arrW);
+          ctx.lineTo(ex + uy * arrW, ey - ux * arrW);
+          ctx.closePath();
+          ctx.fillStyle = arrowFill;
+          ctx.fill();
+        }
+      }
+    };
+
+    // Draw edges in batches — fewest state changes possible
+    drawEdgeBatch(dimmedLinks, "rgba(255,255,255,0.06)", 0.5, "");
+    drawEdgeBatch(normalImports, "rgba(96,165,250,0.2)", 1, "rgba(96,165,250,0.35)");
+    drawEdgeBatch(normalExports, "rgba(217,119,6,0.35)", 1, "rgba(217,119,6,0.5)");
+    drawEdgeBatch(relatedImports, "rgba(96,165,250,0.8)", 2, "rgba(96,165,250,0.85)");
+    drawEdgeBatch(relatedExports, "rgba(245,158,11,0.85)", 2, "rgba(245,158,11,0.9)");
+
+    // ── Nodes (batched: dimmed first, then normal, then highlighted) ─────────
+
+    const normalNodes: SimNode[] = [];
+    const highlightedNodes: SimNode[] = [];
 
     for (const node of nodes) {
       if (!inView(node.x, node.y)) continue;
-
       const isSel = selId === node.id;
       const isHov = hovId === node.id;
       const isNeighbor = hasSelection && neighborSet.has(node.id);
       const isDimmed = hasSelection && !isNeighbor;
-      const highlighted = isSel || isHov;
+
+      if (isDimmed) {
+        // Draw dimmed nodes inline to avoid extra pass
+        ctx.save();
+        ctx.globalAlpha = 0.25;
+        const color = node.color || getNodeColor(node as GraphNode);
+        const r = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+        drawBHNode(ctx, node, r, color, false, false);
+        ctx.restore();
+      } else if (isSel || isHov) {
+        highlightedNodes.push(node);
+      } else {
+        normalNodes.push(node);
+      }
+    }
+
+    // Normal nodes
+    for (const node of normalNodes) {
       const color = node.color || getNodeColor(node as GraphNode);
+      const isNeighbor = hasSelection && neighborSet.has(node.id);
+      const r = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+      drawBHNode(ctx, node, r, color, false, isNeighbor);
+    }
+
+    // Highlighted nodes on top
+    for (const node of highlightedNodes) {
+      const color = node.color || getNodeColor(node as GraphNode);
+      const r = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+      drawBHNode(ctx, node, r * 1.15, color, true, false);
+    }
+
+    // ── Pin badges on pinned nodes ──────────────────────────────────────────
+    const pinnedSet = pinnedSetRef.current;
+    if (pinnedSet.size > 0) {
+      for (const node of [...normalNodes, ...highlightedNodes]) {
+        if (!pinnedSet.has(node.id)) continue;
+        const r = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+        const bx = node.x + r * 0.65;
+        const by = node.y - r * 0.65;
+        const br = 5;
+        // Pin badge circle
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fillStyle = "#2563eb";
+        ctx.fill();
+        ctx.strokeStyle = "#0f1117";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        // Pin icon (tiny line + dot)
+        ctx.beginPath();
+        ctx.arc(bx, by - 1, 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#fff";
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx, by + 2.5);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    // ── Labels (only for visible, non-dimmed nodes) ─────────────────────────
+    const labelNodes = [...normalNodes, ...highlightedNodes];
+    for (const node of labelNodes) {
+      const isSel = selId === node.id;
+      const isHov = hovId === node.id;
+      const highlighted = isSel || isHov;
+      const isNeighbor = hasSelection && neighborSet.has(node.id);
       const isFunc = node.type === "function";
       const r = isFunc ? FUNC_RADIUS : NODE_RADIUS;
       const rr = highlighted ? r * 1.15 : r;
+      const color = node.color || getNodeColor(node as GraphNode);
 
-      ctx.save();
-      if (isDimmed) ctx.globalAlpha = 0.25;
-
-      drawBHNode(ctx, node, rr, color, highlighted, isNeighbor && !isSel);
-
-      ctx.restore();
-
-      // ── Label ──────────────────────────────────────────────────────────
-      if (isDimmed) continue;
       const wantLabel = highlighted || isNeighbor || (isFunc ? showFuncLabels : showLabels);
       if (!wantLabel) continue;
 
@@ -367,7 +469,41 @@ export default function GraphView() {
       }
     }
 
+    // ── Edge tooltip highlight ───────────────────────────────────────────────
+    const hli = hoveredLinkRef.current;
+    if (hli >= 0 && hli < links.length) {
+      const link = links[hli];
+      const src = link.source as SimNode;
+      const tgt = link.target as SimNode;
+      if (src && tgt && typeof src.x === "number") {
+        const dx = tgt.x - src.x;
+        const dy = tgt.y - src.y;
+        const len = Math.sqrt(dx * dx + dy * dy);
+        if (len > 1) {
+          const ux = dx / len;
+          const uy = dy / len;
+          const srcR = src.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+          const tgtR = tgt.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+          ctx.beginPath();
+          ctx.moveTo(src.x + ux * srcR, src.y + uy * srcR);
+          ctx.lineTo(tgt.x - ux * (tgtR + 6), tgt.y - uy * (tgtR + 6));
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+      }
+    }
+
     ctx.restore();
+
+    // ── Blit off-screen → on-screen (single
+    //    drawImage is faster than re-rendering) ──
+    const mainCtx = canvas.getContext("2d");
+    if (mainCtx) {
+      mainCtx.clearRect(0, 0, canvas.width, canvas.height);
+      mainCtx.drawImage(offscreen, 0, 0);
+    }
+    needsDrawRef.current = false;
   }, []);
 
   // ── Zoom-to-fit helper ──────────────────────────────────────────────────────
@@ -430,7 +566,10 @@ export default function GraphView() {
       nodesRef.current = [];
       linksRef.current = [];
       quadtreeRef.current = null;
+      adjMapRef.current = new Map();
+      edgeWeightRef.current = new Map();
       hoveredIdRef.current = null;
+      hoveredLinkRef.current = -1;
       // Clear zoom / selection refs
       zoomBehaviorRef.current = null;
       canvasSelRef.current = null;
@@ -465,6 +604,7 @@ export default function GraphView() {
 
     // Reset hover state; only reset zoom transform for fresh queries
     hoveredIdRef.current = null;
+    hoveredLinkRef.current = -1;
     if (!isExpand) {
       transformRef.current = d3.zoomIdentity;
     }
@@ -477,6 +617,21 @@ export default function GraphView() {
       functions: l.functions,
       label: l.label,
     }));
+
+    // ── Pre-compute adjacency map + edge weight map ─────────────────────────
+    const adjMap = new Map<string, Set<string>>();
+    const edgeWeight = new Map<string, number>();
+    for (const l of rawLinks) {
+      const s = typeof l.source === "string" ? l.source : (l.source as SimNode).id;
+      const t = typeof l.target === "string" ? l.target : (l.target as SimNode).id;
+      if (!adjMap.has(s)) adjMap.set(s, new Set());
+      if (!adjMap.has(t)) adjMap.set(t, new Set());
+      adjMap.get(s)!.add(t);
+      adjMap.get(t)!.add(s);
+      edgeWeight.set(`${s}\0${t}`, l.functions?.length || 1);
+    }
+    adjMapRef.current = adjMap;
+    edgeWeightRef.current = edgeWeight;
 
     // Build a quick lookup: for each new node, find a neighbor that already has a position
     const neighborPosMap = new Map<string, { x: number; y: number }>();
@@ -529,7 +684,6 @@ export default function GraphView() {
         const parentPos = prevPositions.get(parentId)!;
 
         // Compute center of mass of all existing nodes EXCLUDING the parent
-        // so the outward direction is always away from the rest of the graph
         let cx = 0, cy = 0, total = 0;
         for (const [id, p] of prevPositions) {
           if (id === parentId) continue;
@@ -540,7 +694,6 @@ export default function GraphView() {
         if (total > 0) {
           cx /= total;
           cy /= total;
-          // Direction: from other-nodes-center → parent (i.e. outward away from the graph)
           const dirX = parentPos.x - cx;
           const dirY = parentPos.y - cy;
           const dirLen = Math.sqrt(dirX * dirX + dirY * dirY);
@@ -548,11 +701,8 @@ export default function GraphView() {
             outX = dirX / dirLen;
             outY = dirY / dirLen;
           } else {
-            // Parent is at the dead center — pick a direction with fewest nearby nodes
-            // Default: go right
             outX = 1;
             outY = 0;
-            // Sample 8 directions, pick the one with fewest nodes in a cone
             let bestCount = Infinity;
             for (let angle = 0; angle < Math.PI * 2; angle += Math.PI / 4) {
               const dx = Math.cos(angle);
@@ -563,7 +713,7 @@ export default function GraphView() {
                 const rx = p.x - parentPos.x;
                 const ry = p.y - parentPos.y;
                 const dot = rx * dx + ry * dy;
-                if (dot > 0) cnt++; // node is in this half-plane
+                if (dot > 0) cnt++;
               }
               if (cnt < bestCount) {
                 bestCount = cnt;
@@ -573,24 +723,19 @@ export default function GraphView() {
             }
           }
         } else {
-          // Only one node (the parent) — go right
           outX = 1;
           outY = 0;
         }
 
-        // Place new nodes in a radial arc around the outward direction
         const fanCount = newNodeIds.size;
-        const offsetDist = 200; // how far from parent
-        // Spread across a wider arc (up to 270°) based on count
-        const arcAngle = Math.min(fanCount * 0.06, 1.5) * Math.PI; // up to 270°
-        const baseAngle = Math.atan2(outY, outX); // outward direction angle
+        const offsetDist = 200;
+        const arcAngle = Math.min(fanCount * 0.06, 1.5) * Math.PI;
+        const baseAngle = Math.atan2(outY, outX);
 
         let i = 0;
         for (const nid of newNodeIds) {
-          // Distribute evenly across the arc, centered on the outward direction
-          const t = fanCount === 1 ? 0 : (i / (fanCount - 1)) - 0.5; // -0.5 .. +0.5
+          const t = fanCount === 1 ? 0 : (i / (fanCount - 1)) - 0.5;
           const angle = baseAngle + t * arcAngle;
-          // Vary radius slightly so nodes don't all sit on the same ring
           const r = offsetDist + (i % 3) * 30;
           expandPlacement.set(nid, {
             x: parentPos.x + Math.cos(angle) * r,
@@ -601,19 +746,12 @@ export default function GraphView() {
       }
     }
 
-    // Place nodes: restore previous positions for existing nodes, place new ones in fan
+    // Place nodes
     const nodes: SimNode[] = graphData.nodes.map((n) => {
       const prev = prevPositions.get(n.id);
       if (prev) {
-        return {
-          ...n,
-          x: prev.x,
-          y: prev.y,
-          fx: prev.fx,
-          fy: prev.fy,
-        };
+        return { ...n, x: prev.x, y: prev.y, fx: prev.fx, fy: prev.fy };
       }
-      // New node — use fan placement if available, else near neighbor, else origin
       const fanPos = expandPlacement.get(n.id);
       if (fanPos) {
         return { ...n, x: fanPos.x, y: fanPos.y };
@@ -631,12 +769,10 @@ export default function GraphView() {
     nodesRef.current = nodes;
     linksRef.current = links;
 
-    // Adaptive force parameters — BloodHound-style: spread out, readable
+    // Adaptive force parameters
     const count = nodes.length;
-    const linkCount = links.length;
-    const density = linkCount / Math.max(count, 1);
 
-    // Build degree map so we can weaken links on high-degree nodes
+    // Build degree map
     const degreeMap = new Map<string, number>();
     for (const l of links) {
       const s = typeof l.source === "string" ? l.source : (l.source as SimNode).id;
@@ -656,7 +792,7 @@ export default function GraphView() {
     const collideIter =
       count > 2000 ? 1 : count > 500 ? 2 : 3;
 
-    // Create d3 force simulation — open graph, no clusters
+    // Create d3 force simulation
     const sim = d3
       .forceSimulation<SimNode>(nodes)
       .force(
@@ -665,8 +801,6 @@ export default function GraphView() {
           .forceLink<SimNode, SimLink>(links)
           .id((d) => d.id)
           .distance(dist)
-          // Per-link strength: inversely proportional to the less-connected endpoint's degree
-          // This prevents high-degree hub nodes from collapsing the graph
           .strength((l) => {
             const s = (l.source as SimNode).id ?? (l.source as string);
             const t = (l.target as SimNode).id ?? (l.target as string);
@@ -688,11 +822,8 @@ export default function GraphView() {
           .iterations(collideIter)
       );
 
-    // For expand operations: add a soft outward force that keeps expanded nodes
-    // on the outward side of their parent, but lets them settle freely.
-    // No fixed positions — just a gentle push away from the graph center through the parent.
+    // Soft outward force for expanded nodes
     if (isExpand && expandPlacement.size > 0) {
-      // Find the parent node object
       let expandParentNode: SimNode | null = null;
       const expandedNodeIds = new Set(expandPlacement.keys());
 
@@ -716,7 +847,6 @@ export default function GraphView() {
       }
       expandParentNode = nodes.find(n => n.id === bestParentId) || null;
 
-      // Store the initial outward direction unit vector per child
       const outwardDirs = new Map<string, { ux: number; uy: number }>();
       if (expandParentNode) {
         const px = expandParentNode.x;
@@ -733,7 +863,7 @@ export default function GraphView() {
         if (!expandParentNode) return;
         const px = expandParentNode.x;
         const py = expandParentNode.y;
-        const minDist = 100; // minimum distance from parent
+        const minDist = 100;
 
         for (const node of nodes) {
           const dir = outwardDirs.get(node.id);
@@ -743,15 +873,12 @@ export default function GraphView() {
           const dy = node.y - py;
           const dist = Math.sqrt(dx * dx + dy * dy) || 1;
 
-          // If child is too close to parent, push it outward
           if (dist < minDist) {
             const push = (minDist - dist) * 0.08;
             node.vx = (node.vx || 0) + dir.ux * push;
             node.vy = (node.vy || 0) + dir.uy * push;
           }
 
-          // Gentle nudge to stay in the outward direction (dot product check)
-          // If node drifted to the wrong side of the parent, push it back outward
           const dot = dx * dir.ux + dy * dir.uy;
           if (dot < 30) {
             node.vx = (node.vx || 0) + dir.ux * 0.5;
@@ -761,20 +888,60 @@ export default function GraphView() {
       });
     }
 
+    // ── Tick handler with throttled quadtree + auto-stop ────────────────────
+    tickCountRef.current = 0;
+    const QUADTREE_INTERVAL = 3; // Rebuild quadtree every N ticks (not every tick)
+
     sim
       .alphaDecay(alphaDecay)
       .velocityDecay(0.35)
       .on("tick", () => {
-        // Update quadtree on every tick
-        quadtreeRef.current = d3
-          .quadtree<SimNode>()
-          .x((d) => d.x)
-          .y((d) => d.y)
-          .addAll(nodes);
-        // Throttle draw to one per animation frame
+        tickCountRef.current++;
+
+        // Throttled quadtree rebuild — only every N ticks during simulation
+        if (tickCountRef.current % QUADTREE_INTERVAL === 0) {
+          quadtreeRef.current = d3
+            .quadtree<SimNode>()
+            .x((d) => d.x)
+            .y((d) => d.y)
+            .addAll(nodes);
+        }
+
+        // Update adjacency map after d3 resolves link references
+        if (tickCountRef.current === 1) {
+          const am = new Map<string, Set<string>>();
+          const ew = new Map<string, number>();
+          for (const l of links) {
+            const s = (l.source as SimNode).id;
+            const t = (l.target as SimNode).id;
+            if (!am.has(s)) am.set(s, new Set());
+            if (!am.has(t)) am.set(t, new Set());
+            am.get(s)!.add(t);
+            am.get(t)!.add(s);
+            ew.set(`${s}\0${t}`, (l as SimLink).functions?.length || 1);
+          }
+          adjMapRef.current = am;
+          edgeWeightRef.current = ew;
+        }
+
+        // Coalesce to single RAF draw
+        needsDrawRef.current = true;
         cancelAnimationFrame(drawRafRef.current);
         drawRafRef.current = requestAnimationFrame(draw);
       });
+
+    // Auto-stop: when alpha drops below threshold, stop completely to free CPU
+    sim.on("end.autostop", () => {
+      // Final quadtree rebuild & draw
+      quadtreeRef.current = d3
+        .quadtree<SimNode>()
+        .x((d) => d.x)
+        .y((d) => d.y)
+        .addAll(nodes);
+      needsDrawRef.current = true;
+      cancelAnimationFrame(drawRafRef.current);
+      drawRafRef.current = requestAnimationFrame(draw);
+    });
 
     simulationRef.current = sim;
 
@@ -785,27 +952,24 @@ export default function GraphView() {
       .y((d) => d.y)
       .addAll(nodes);
 
-    // Warmup ticks (synchronous, no events dispatched)
+    // Warmup ticks
     if (isExpand) {
-      // Gentler restart for expand — lower alpha so existing nodes barely move
       sim.alpha(0.3);
       for (let i = 0; i < 5; i++) sim.tick();
     } else {
       for (let i = 0; i < warmupTicks; i++) sim.tick();
     }
 
-    // ── d3-zoom (pan + scroll-wheel zoom) ───────────────────────────────────
+    // ── d3-zoom ─────────────────────────────────────────────────────────────
 
     const zoom = d3
       .zoom<HTMLCanvasElement, unknown>()
       .scaleExtent([0.1, 10])
       .filter((event: Event) => {
-        // Always allow wheel zoom & double-click zoom
         if (event.type === "wheel" || event.type === "dblclick") return true;
-        // For mousedown: only allow left-button zoom-pan and only when NOT on a node
         if (event.type === "mousedown") {
           const me = event as MouseEvent;
-          if (me.button !== 0) return false; // reject right / middle click
+          if (me.button !== 0) return false;
           const tr = transformRef.current;
           return !findNodeAt(tr.invertX(me.offsetX), tr.invertY(me.offsetY));
         }
@@ -813,10 +977,12 @@ export default function GraphView() {
       })
       .on("start", (event) => {
         (zoom as any).__startTransform = event.transform;
-        setCtxMenu(null); // close context menu on pan/zoom
+        setCtxMenu(null);
+        setEdgeTooltip(null);
       })
       .on("zoom", (event) => {
         transformRef.current = event.transform;
+        needsDrawRef.current = true;
         cancelAnimationFrame(drawRafRef.current);
         drawRafRef.current = requestAnimationFrame(draw);
       })
@@ -828,7 +994,6 @@ export default function GraphView() {
           event.transform.x === st.x &&
           event.transform.y === st.y
         ) {
-          // Transform unchanged → was a click, not a pan/zoom
           const se = event.sourceEvent as MouseEvent | null;
           if (se) {
             const tr = transformRef.current;
@@ -841,9 +1006,7 @@ export default function GraphView() {
         }
       });
 
-    // Reset d3-zoom's internal DOM state
     if (isExpand) {
-      // Preserve current zoom transform for expand
       sel.call(zoom.transform, transformRef.current);
     } else {
       sel.call(zoom.transform, d3.zoomIdentity);
@@ -851,7 +1014,7 @@ export default function GraphView() {
     sel.call(zoom);
     zoomBehaviorRef.current = zoom;
 
-    // Zoom-to-fit (only for fresh queries, not expands)
+    // Zoom-to-fit (only for fresh queries)
     if (!isExpand) {
       requestAnimationFrame(() => {
         zoomToFit(0, 40);
@@ -865,7 +1028,7 @@ export default function GraphView() {
       });
     }
 
-    // ── Node drag + click + hover ───────────────────────────────────────────
+    // ── Node drag + click + hover + double-click expand + edge hover ────────
 
     let dragNode: SimNode | null = null;
     let dragChildren: SimNode[] = [];
@@ -875,26 +1038,50 @@ export default function GraphView() {
     let startY = 0;
     let moved = false;
 
-    /** At drag start, find all directly connected neighbors using live link refs.
-     *  After d3 forceLink runs, link.source/target are SimNode objects. */
     function getConnectedNodes(node: SimNode): SimNode[] {
-      const neighborSet = new Set<SimNode>();
-      const liveLinks = linksRef.current;
-
-      for (const link of liveLinks) {
-        // After simulation tick, source/target are resolved to SimNode objects
-        const src = link.source as SimNode;
-        const tgt = link.target as SimNode;
-        if (src?.id === node.id && tgt && tgt !== node) neighborSet.add(tgt);
-        if (tgt?.id === node.id && src && src !== node) neighborSet.add(src);
+      const adj = adjMapRef.current.get(node.id);
+      if (!adj) return [];
+      const nodeMap = new Map<string, SimNode>();
+      for (const n of nodesRef.current) nodeMap.set(n.id, n);
+      const result: SimNode[] = [];
+      for (const nid of adj) {
+        const n = nodeMap.get(nid);
+        if (n && n !== node) result.push(n);
       }
+      return result;
+    }
 
-      return Array.from(neighborSet);
+    /** Find the nearest edge to a point (for edge hover tooltip) */
+    function findLinkAt(mx: number, my: number, threshold = 6): number {
+      const lnks = linksRef.current;
+      let bestIdx = -1;
+      let bestDist = threshold * threshold;
+      for (let i = 0; i < lnks.length; i++) {
+        const src = lnks[i].source as SimNode;
+        const tgt = lnks[i].target as SimNode;
+        if (!src || !tgt || typeof src.x !== "number") continue;
+        // Point-to-segment distance squared
+        const dx = tgt.x - src.x;
+        const dy = tgt.y - src.y;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq < 1) continue;
+        let t = ((mx - src.x) * dx + (my - src.y) * dy) / lenSq;
+        t = Math.max(0, Math.min(1, t));
+        const px = src.x + t * dx;
+        const py = src.y + t * dy;
+        const d2 = (mx - px) * (mx - px) + (my - py) * (my - py);
+        if (d2 < bestDist) {
+          bestDist = d2;
+          bestIdx = i;
+        }
+      }
+      return bestIdx;
     }
 
     const onDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       setCtxMenu(null);
+      setEdgeTooltip(null);
       startX = e.offsetX;
       startY = e.offsetY;
       moved = false;
@@ -909,7 +1096,6 @@ export default function GraphView() {
         node.fx = node.x;
         node.fy = node.y;
 
-        // Collect all connected neighbors to drag as a group
         dragChildren = getConnectedNodes(node);
         for (const child of dragChildren) {
           child.fx = child.x;
@@ -922,8 +1108,6 @@ export default function GraphView() {
 
     const onMove = (e: MouseEvent) => {
       const tr = transformRef.current;
-
-      // Track movement for click detection
       const dx = e.offsetX - startX;
       const dy = e.offsetY - startY;
       if (dx * dx + dy * dy > 9) moved = true;
@@ -936,13 +1120,11 @@ export default function GraphView() {
         lastDragX = newX;
         lastDragY = newY;
 
-        // Move dragged node
         dragNode.x = newX;
         dragNode.y = newY;
         dragNode.fx = newX;
         dragNode.fy = newY;
 
-        // Move all connected children by the same delta (set both x/y and fx/fy)
         for (const child of dragChildren) {
           child.x += deltaX;
           child.y += deltaY;
@@ -950,28 +1132,58 @@ export default function GraphView() {
           child.fy = child.y;
         }
 
-        // Force immediate redraw
         draw();
         return;
       }
 
-      // Hover detection
-      const node = findNodeAt(tr.invertX(e.offsetX), tr.invertY(e.offsetY));
+      // Hover detection (node + edge)
+      const mx = tr.invertX(e.offsetX);
+      const my = tr.invertY(e.offsetY);
+      const node = findNodeAt(mx, my);
       const id = node?.id ?? null;
+      let edgeDirty = false;
+
       if (hoveredIdRef.current !== id) {
         hoveredIdRef.current = id;
         canvas.style.cursor = node ? "pointer" : "grab";
-        draw();
+        edgeDirty = true;
       }
+
+      // Edge hover tooltip
+      if (!node) {
+        const li = findLinkAt(mx, my, 8 / tr.k);
+        if (hoveredLinkRef.current !== li) {
+          hoveredLinkRef.current = li;
+          edgeDirty = true;
+          if (li >= 0) {
+            const link = links[li];
+            const funcs = link.functions;
+            const funcCount = funcs?.length || 0;
+            const label = link.label || link.type;
+            const text = funcCount > 0
+              ? `${label} (${funcCount} fn${funcCount > 1 ? "s" : ""}): ${funcs!.slice(0, 5).join(", ")}${funcCount > 5 ? "..." : ""}`
+              : label;
+            setEdgeTooltip({ x: e.offsetX, y: e.offsetY - 30, text });
+          } else {
+            setEdgeTooltip(null);
+          }
+        }
+      } else {
+        if (hoveredLinkRef.current !== -1) {
+          hoveredLinkRef.current = -1;
+          setEdgeTooltip(null);
+          edgeDirty = true;
+        }
+      }
+
+      if (edgeDirty) draw();
     };
 
     const onUp = () => {
       if (!dragNode) return;
-      // Keep dragged node pinned
       dragNode.fx = dragNode.x;
       dragNode.fy = dragNode.y;
 
-      // Unpin children — they stay at new position, simulation gently settles them
       for (const child of dragChildren) {
         child.fx = null;
         child.fy = null;
@@ -980,7 +1192,6 @@ export default function GraphView() {
 
       sim.alphaTarget(0);
 
-      // Treat as click if mouse barely moved
       if (!moved) {
         setSelectedNode(dragNode.id);
         const target = d3.zoomIdentity
@@ -1002,15 +1213,65 @@ export default function GraphView() {
       dragNode = null;
     };
 
+    // ── Double-click to expand (BloodHound pattern) ─────────────────────────
+    const onDblClick = (e: MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tr = transformRef.current;
+      const mx = tr.invertX(e.offsetX);
+      const my = tr.invertY(e.offsetY);
+      const node = findNodeAt(mx, my);
+      if (node && node.type !== "function") {
+        // Expand imports by default on double-click (most useful)
+        expandNodeImports(node.id);
+      }
+    };
+
+    // ── Keyboard shortcuts ──────────────────────────────────────────────────
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target !== document.body && e.target !== canvas) return;
+      switch (e.key) {
+        case "Escape":
+          setSelectedNode(null);
+          setCtxMenu(null);
+          setEdgeTooltip(null);
+          draw();
+          break;
+        case "f":
+        case "F":
+          if (!e.ctrlKey && !e.metaKey) {
+            zoomToFit(400, 60);
+          }
+          break;
+        case "+":
+        case "=": {
+          const z = zoomBehaviorRef.current;
+          const s2 = canvasSelRef.current;
+          if (z && s2) {
+            (s2.transition().duration(300) as unknown as d3.Selection<HTMLCanvasElement, unknown, null, undefined>).call(z.scaleBy, 1.5);
+          }
+          break;
+        }
+        case "-": {
+          const z = zoomBehaviorRef.current;
+          const s2 = canvasSelRef.current;
+          if (z && s2) {
+            (s2.transition().duration(300) as unknown as d3.Selection<HTMLCanvasElement, unknown, null, undefined>).call(z.scaleBy, 1 / 1.5);
+          }
+          break;
+        }
+      }
+    };
+
     canvas.addEventListener("mousedown", onDown);
     canvas.addEventListener("mousemove", onMove);
     canvas.addEventListener("mouseup", onUp);
+    canvas.addEventListener("dblclick", onDblClick);
+    document.addEventListener("keydown", onKeyDown);
 
     // ── Cleanup ─────────────────────────────────────────────────────────────
 
     return () => {
-      // Save current node positions BEFORE tearing down the simulation
-      // so the next effect can restore them (expand vs fresh query).
       const posMap = new Map<string, { x: number; y: number; fx?: number | null; fy?: number | null }>();
       for (const n of sim.nodes()) {
         posMap.set(n.id, { x: n.x, y: n.y, fx: n.fx, fy: n.fy });
@@ -1027,15 +1288,17 @@ export default function GraphView() {
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mouseup", onUp);
+      canvas.removeEventListener("dblclick", onDblClick);
+      document.removeEventListener("keydown", onKeyDown);
       sel.on(".zoom", null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [graphData, draw, findNodeAt, setSelectedNode, zoomToFit]);
 
-  // Redraw when selection or dimensions change
+  // Redraw when selection, dimensions, or pinned nodes change
   useEffect(() => {
     draw();
-  }, [selectedNode, dimensions, draw]);
+  }, [selectedNode, dimensions, draw, pinnedNodes]);
 
   // ── Zoom control handlers ───────────────────────────────────────────────────
 
@@ -1301,6 +1564,21 @@ export default function GraphView() {
                 </>
               )}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Edge hover tooltip */}
+      {edgeTooltip && (
+        <div
+          className="absolute z-40 pointer-events-none"
+          style={{
+            left: Math.min(edgeTooltip.x, dimensions.width - 260),
+            top: Math.max(edgeTooltip.y, 4),
+          }}
+        >
+          <div className="bg-card/95 border border-border rounded-md shadow-lg backdrop-blur-sm px-2.5 py-1.5 text-xs text-foreground max-w-[250px] truncate">
+            {edgeTooltip.text}
           </div>
         </div>
       )}

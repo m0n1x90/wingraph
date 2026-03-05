@@ -9,7 +9,7 @@ import { X, FileBox, ArrowDownToLine, ArrowUpFromLine, ExternalLink } from "luci
 
 
 export default function NodeDetail() {
-  const { selectedNode, setSelectedNode, setDetailPanelOpen, binaries, runQuery, setCurrentQuery } = useWinGraphStore();
+  const { selectedNode, setSelectedNode, setDetailPanelOpen, binaries, runQuery, showBinary } = useWinGraphStore();
 
   if (!selectedNode) {
     return (
@@ -54,10 +54,7 @@ export default function NodeDetail() {
                 {exporters.map(b => (
                   <button
                     key={b.id}
-                    onClick={() => {
-                      setCurrentQuery(`SHOW BINARY ${b.name}`);
-                      runQuery(`SHOW BINARY ${b.name}`);
-                    }}
+                    onClick={() => showBinary(b.id)}
                     className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
                     title={b.name}
                   >
@@ -79,10 +76,7 @@ export default function NodeDetail() {
                 {importers.map(b => (
                   <button
                     key={b.id}
-                    onClick={() => {
-                      setCurrentQuery(`SHOW BINARY ${b.name}`);
-                      runQuery(`SHOW BINARY ${b.name}`);
-                    }}
+                    onClick={() => showBinary(b.id)}
                     className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
                     title={b.name}
                   >
@@ -128,10 +122,7 @@ export default function NodeDetail() {
               return (
                 <button
                   key={b.id}
-                  onClick={() => {
-                    setCurrentQuery(`SHOW BINARY ${b.name}`);
-                    runQuery(`SHOW BINARY ${b.name}`);
-                  }}
+                  onClick={() => showBinary(b.id)}
                   className="flex items-center justify-between w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0 gap-2"
                   title={b.name}
                 >
@@ -185,7 +176,6 @@ export default function NodeDetail() {
               size="sm"
               className="text-xs h-7"
               onClick={() => {
-                setCurrentQuery(`SHOW CHAIN ${binary.name}`);
                 runQuery(`SHOW CHAIN ${binary.name}`);
               }}
             >
@@ -196,7 +186,6 @@ export default function NodeDetail() {
               size="sm"
               className="text-xs h-7"
               onClick={() => {
-                setCurrentQuery(`SHOW IMPORTERS OF ${binary.name}`);
                 runQuery(`SHOW IMPORTERS OF ${binary.name}`);
               }}
             >
@@ -233,7 +222,6 @@ export default function NodeDetail() {
                 <button
                   key={i}
                   onClick={() => {
-                    setCurrentQuery(`FIND FUNCTION ${exp}`);
                     runQuery(`FIND FUNCTION ${exp}`);
                   }}
                   className="block w-full text-left p-1 px-2 rounded text-[11px] font-mono text-muted-foreground hover:bg-muted hover:text-foreground transition-colors truncate"
@@ -261,8 +249,7 @@ export default function NodeDetail() {
                   key={b.id}
                   onClick={() => {
                     setSelectedNode(b.id);
-                    setCurrentQuery(`SHOW BINARY ${b.name}`);
-                    runQuery(`SHOW BINARY ${b.name}`);
+                    showBinary(b.id);
                   }}
                   className="flex items-center gap-2 w-full p-1.5 px-2 rounded text-xs hover:bg-muted transition-colors min-w-0"
                   title={b.name}
@@ -300,14 +287,13 @@ function BinaryIcon({ type }: { type: string }) {
 }
 
 function ImportBlock({ dllName, functions }: { dllName: string; functions: string[] }) {
-  const { setCurrentQuery, runQuery } = useWinGraphStore();
+  const { showBinary, runQuery } = useWinGraphStore();
 
   return (
     <div className="rounded-md border border-border overflow-hidden">
       <button
         onClick={() => {
-          setCurrentQuery(`SHOW BINARY ${dllName}`);
-          runQuery(`SHOW BINARY ${dllName}`);
+          showBinary(dllName.toLowerCase());
         }}
         className="flex items-center justify-between w-full p-2 text-xs hover:bg-muted transition-colors min-w-0 gap-2"
         title={dllName}
@@ -324,7 +310,6 @@ function ImportBlock({ dllName, functions }: { dllName: string; functions: strin
             <button
               key={i}
               onClick={() => {
-                setCurrentQuery(`FIND FUNCTION ${f}`);
                 runQuery(`FIND FUNCTION ${f}`);
               }}
               className="block w-full text-left p-0.5 px-2 text-[10px] font-mono text-muted-foreground hover:text-foreground transition-colors truncate"
