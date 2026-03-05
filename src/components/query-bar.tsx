@@ -119,10 +119,13 @@ export default function QueryBar() {
     <div className="flex flex-col h-full">
       {/* Pinned nodes basket */}
       {pinnedNodes.length > 0 && (
-        <div className="px-3 pt-2.5 pb-1.5 border-b bg-muted/20">
+        <div className="px-3 pt-2.5 pb-1.5 border-b border-blue-500/30 bg-blue-950/15">
           <div className="flex items-center justify-between mb-1.5">
             <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
-              <Pin className="w-3 h-3" />
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
+              </span>
               Pinned ({pinnedNodes.length}/{MAX_PINNED})
             </div>
             <button

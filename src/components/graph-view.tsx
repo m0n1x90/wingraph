@@ -4,7 +4,7 @@ import { useWinGraphStore } from "@/lib/store";
 import { getNodeColor } from "@/lib/query-engine";
 import { GraphNode } from "@/lib/types";
 import { useRef, useEffect, useState, useCallback } from "react";
-import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose, Download, Upload, Pin, PinOff } from "lucide-react";
+import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose, Download, Upload, Pin, PinOff, Search, X } from "lucide-react";
 import * as d3 from "d3";
 
 // ── Simulation types ──────────────────────────────────────────────────────────
@@ -128,10 +128,19 @@ export default function GraphView() {
   const needsDrawRef = useRef(true);
   /** Set of pinned node ids for draw-time indicators */
   const pinnedSetRef = useRef<Set<string>>(new Set());
+  /** Set of graph-search matching node ids for highlight rings */
+  const graphSearchMatchRef = useRef<Set<string>>(new Set());
+  /** Ping animation phase: 0→1 cycling, used for pinned node ring */
+  const pingPhaseRef = useRef(0);
+  const pingRafRef = useRef<number>(0);
+  const pingPrevTimeRef = useRef(0);
 
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; nodeId: string; nodeName: string; isPinned: boolean } | null>(null);
   const [edgeTooltip, setEdgeTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [graphSearchTerm, setGraphSearchTerm] = useState("");
+  const [graphSearchCount, setGraphSearchCount] = useState(0);
+  const graphSearchInputRef = useRef<HTMLInputElement>(null);
 
   // Sync state → refs
   selectedIdRef.current = selectedNode;
@@ -392,34 +401,55 @@ export default function GraphView() {
       drawBHNode(ctx, node, r * 1.15, color, true, false);
     }
 
-    // ── Pin badges on pinned nodes ──────────────────────────────────────────
+    // ── Search-match highlight rings ────────────────────────────────────────
+    const searchMatches = graphSearchMatchRef.current;
+    if (searchMatches.size > 0) {
+      for (const node of [...normalNodes, ...highlightedNodes]) {
+        if (!searchMatches.has(node.id)) continue;
+        const r = (node.type === "function" ? FUNC_RADIUS : NODE_RADIUS) + 4;
+        ctx.save();
+        ctx.shadowColor = "#facc15";
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // ── Ping animation on pinned nodes ───────────────────────────────────────
     const pinnedSet = pinnedSetRef.current;
     if (pinnedSet.size > 0) {
-      for (const node of [...normalNodes, ...highlightedNodes]) {
+      const phase = pingPhaseRef.current; // 0→1
+      const allVisible = [...normalNodes, ...highlightedNodes];
+      for (const node of allVisible) {
         if (!pinnedSet.has(node.id)) continue;
-        const r = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
-        const bx = node.x + r * 0.65;
-        const by = node.y - r * 0.65;
-        const br = 5;
-        // Pin badge circle
+        const baseR = node.type === "function" ? FUNC_RADIUS : NODE_RADIUS;
+        const color = node.color || getNodeColor(node as GraphNode);
+
+        // Expanding ring (ping effect)
+        const pingR = baseR + 4 + phase * 18;
+        const pingAlpha = 0.7 * (1 - phase);
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(bx, by, br, 0, Math.PI * 2);
-        ctx.fillStyle = "#2563eb";
-        ctx.fill();
-        ctx.strokeStyle = "#0f1117";
+        ctx.arc(node.x, node.y, pingR, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = pingAlpha;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+
+        // Static inner ring (always visible)
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(node.x, node.y, baseR + 4, 0, Math.PI * 2);
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.5;
         ctx.lineWidth = 1.5;
         ctx.stroke();
-        // Pin icon (tiny line + dot)
-        ctx.beginPath();
-        ctx.arc(bx, by - 1, 1.5, 0, Math.PI * 2);
-        ctx.fillStyle = "#fff";
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(bx, by);
-        ctx.lineTo(bx, by + 2.5);
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 1;
-        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1300,6 +1330,53 @@ export default function GraphView() {
     draw();
   }, [selectedNode, dimensions, draw, pinnedNodes]);
 
+  // Continuous ping animation loop for pinned nodes
+  useEffect(() => {
+    if (pinnedNodes.length === 0) {
+      if (pingRafRef.current) cancelAnimationFrame(pingRafRef.current);
+      pingRafRef.current = 0;
+      return;
+    }
+    const PING_DURATION = 1500; // ms per cycle
+    const tick = (now: number) => {
+      if (!pingPrevTimeRef.current) pingPrevTimeRef.current = now;
+      const dt = now - pingPrevTimeRef.current;
+      pingPrevTimeRef.current = now;
+      pingPhaseRef.current = (pingPhaseRef.current + dt / PING_DURATION) % 1;
+      needsDrawRef.current = true;
+      draw();
+      pingRafRef.current = requestAnimationFrame(tick);
+    };
+    pingPrevTimeRef.current = 0;
+    pingRafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (pingRafRef.current) cancelAnimationFrame(pingRafRef.current);
+      pingRafRef.current = 0;
+    };
+  }, [pinnedNodes.length, draw]);
+
+  // Update graph search match set whenever the search term or visible nodes change
+  useEffect(() => {
+    const term = graphSearchTerm.trim().toLowerCase();
+    if (!term) {
+      graphSearchMatchRef.current = new Set();
+      setGraphSearchCount(0);
+      needsDrawRef.current = true;
+      draw();
+      return;
+    }
+    const matches = new Set<string>();
+    for (const node of graphData.nodes) {
+      if (node.name.toLowerCase().includes(term)) {
+        matches.add(node.id);
+      }
+    }
+    graphSearchMatchRef.current = matches;
+    setGraphSearchCount(matches.size);
+    needsDrawRef.current = true;
+    draw();
+  }, [graphSearchTerm, graphData.nodes, draw]);
+
   // ── Zoom control handlers ───────────────────────────────────────────────────
 
   const handleZoomToFit = useCallback(() => zoomToFit(400, 60), [zoomToFit]);
@@ -1476,6 +1553,34 @@ export default function GraphView() {
             </svg>
             <span>exports</span>
           </div>
+        </div>
+      </div>
+
+      {/* Graph node search — top center */}
+      <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10 pointer-events-auto">
+        <div className="flex items-center gap-1.5 bg-card/95 border border-border rounded-lg px-2.5 py-1.5 backdrop-blur-sm shadow-sm min-w-[220px] sm:min-w-[280px]">
+          <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          <input
+            ref={graphSearchInputRef}
+            type="text"
+            value={graphSearchTerm}
+            onChange={(e) => setGraphSearchTerm(e.target.value)}
+            placeholder="Find nodes..."
+            className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none min-w-0"
+          />
+          {graphSearchTerm && (
+            <>
+              <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                {graphSearchCount} match{graphSearchCount !== 1 ? "es" : ""}
+              </span>
+              <button
+                onClick={() => setGraphSearchTerm("")}
+                className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
