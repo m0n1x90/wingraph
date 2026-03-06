@@ -46,14 +46,46 @@ export default function Home() {
     dataLoaded,
     dataError,
     loadData,
+    pinnedNodes,
+    pinNode,
+    buildPinnedGraph,
   } = useWinGraphStore();
 
   const [detailOpen, setDetailOpen] = useState(false);
+  const [urlRestored, setUrlRestored] = useState(false);
 
   // Auto-load data on mount
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Restore pinned nodes from URL on data load
+  useEffect(() => {
+    if (!dataLoaded) return;
+    const params = new URLSearchParams(window.location.search);
+    const pinned = params.get("pinned");
+    if (pinned) {
+      const ids = pinned.split(",").filter(Boolean).slice(0, 3);
+      for (const id of ids) pinNode(id);
+      if (ids.length > 0) {
+        setTimeout(() => buildPinnedGraph(), 50);
+      }
+    }
+    setUrlRestored(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataLoaded]);
+
+  // Sync pinned nodes → URL (only after initial restore)
+  useEffect(() => {
+    if (!urlRestored) return;
+    const url = new URL(window.location.href);
+    if (pinnedNodes.length > 0) {
+      url.searchParams.set("pinned", pinnedNodes.join(","));
+    } else {
+      url.searchParams.delete("pinned");
+    }
+    window.history.replaceState({}, "", url.toString());
+  }, [pinnedNodes, urlRestored]);
 
   // Open detail sheet on mobile when a node is selected
   useEffect(() => {

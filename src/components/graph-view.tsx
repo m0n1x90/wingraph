@@ -4,7 +4,7 @@ import { useWinGraphStore } from "@/lib/store";
 import { getNodeColor } from "@/lib/query-engine";
 import { GraphNode } from "@/lib/types";
 import { useRef, useEffect, useState, useCallback } from "react";
-import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose, Download, Upload, Pin, PinOff, Search, X } from "lucide-react";
+import { Locate, ZoomIn, ZoomOut, Plus, ChevronsRight, PanelRightOpen, PanelRightClose, Download, Upload, Pin, PinOff, Search, X, Camera, ChevronDown, ChevronUp } from "lucide-react";
 import * as d3 from "d3";
 
 // ── Simulation types ──────────────────────────────────────────────────────────
@@ -140,6 +140,8 @@ export default function GraphView() {
   const [edgeTooltip, setEdgeTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
   const [graphSearchTerm, setGraphSearchTerm] = useState("");
   const [graphSearchCount, setGraphSearchCount] = useState(0);
+  const [graphSearchResults, setGraphSearchResults] = useState<{ id: string; name: string; type: string; binaryType?: string }[]>([]);
+  const [legendOpen, setLegendOpen] = useState(true);
   const graphSearchInputRef = useRef<HTMLInputElement>(null);
 
   // Sync state → refs
@@ -535,6 +537,28 @@ export default function GraphView() {
     }
     needsDrawRef.current = false;
   }, []);
+
+  // ── Zoom-to-node helper ────────────────────────────────────────────────────
+
+  const zoomToNode = useCallback((nodeId: string) => {
+    const nodes = nodesRef.current;
+    const zoom = zoomBehaviorRef.current;
+    const sel = canvasSelRef.current;
+    if (!zoom || !sel) return;
+    const node = nodes.find(n => n.id === nodeId);
+    if (!node) return;
+    const dims = dimensionsRef.current;
+    const scale = 1.8;
+    const target = d3.zoomIdentity
+      .translate(dims.width / 2, dims.height / 2)
+      .scale(scale)
+      .translate(-node.x, -node.y);
+    (sel.transition().duration(500) as unknown as d3.Selection<HTMLCanvasElement, unknown, null, undefined>).call(
+      zoom.transform,
+      target
+    );
+    setSelectedNode(node.id);
+  }, [setSelectedNode]);
 
   // ── Zoom-to-fit helper ──────────────────────────────────────────────────────
 
@@ -1259,6 +1283,13 @@ export default function GraphView() {
 
     // ── Keyboard shortcuts ──────────────────────────────────────────────────
     const onKeyDown = (e: KeyboardEvent) => {
+      // Ctrl+F / Cmd+F — focus graph search
+      if ((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        graphSearchInputRef.current?.focus();
+        graphSearchInputRef.current?.select();
+        return;
+      }
       if (e.target !== document.body && e.target !== canvas) return;
       switch (e.key) {
         case "Escape":
@@ -1361,18 +1392,24 @@ export default function GraphView() {
     if (!term) {
       graphSearchMatchRef.current = new Set();
       setGraphSearchCount(0);
+      setGraphSearchResults([]);
       needsDrawRef.current = true;
       draw();
       return;
     }
     const matches = new Set<string>();
+    const results: { id: string; name: string; type: string; binaryType?: string }[] = [];
     for (const node of graphData.nodes) {
       if (node.name.toLowerCase().includes(term)) {
         matches.add(node.id);
+        if (results.length < 30) {
+          results.push({ id: node.id, name: node.name, type: node.type ?? "binary", binaryType: node.binaryType });
+        }
       }
     }
     graphSearchMatchRef.current = matches;
     setGraphSearchCount(matches.size);
+    setGraphSearchResults(results);
     needsDrawRef.current = true;
     draw();
   }, [graphSearchTerm, graphData.nodes, draw]);
@@ -1409,6 +1446,15 @@ export default function GraphView() {
         >
       ).call(z.scaleBy, 1 / 1.5);
     }
+  }, []);
+
+  const handleExportPng = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.download = `wingraph-${Date.now()}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
   }, []);
 
   // ── Context menu handlers ───────────────────────────────────────────────────
@@ -1499,10 +1545,16 @@ export default function GraphView() {
         className="block"
       />
 
-      {/* Legend — BloodHound style circles with letters */}
-      <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 z-10 bg-card/90 border border-border rounded-lg p-2.5 sm:p-3 text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
-        <div className="font-semibold mb-2 text-foreground">Legend</div>
-        <div className="flex flex-col gap-1.5 sm:gap-2">
+      {/* Legend — collapsible */}
+      <div className="absolute bottom-2 left-2 sm:bottom-4 sm:left-4 z-10 bg-card/90 border border-border rounded-lg text-xs text-foreground backdrop-blur-sm shadow-sm pointer-events-auto">
+        <button
+          onClick={() => setLegendOpen(v => !v)}
+          className="flex items-center justify-between w-full px-2.5 py-1.5 sm:px-3 sm:py-2 font-semibold text-foreground hover:bg-accent/50 transition-colors rounded-lg"
+        >
+          Legend
+          {legendOpen ? <ChevronDown className="w-3 h-3 text-muted-foreground" /> : <ChevronUp className="w-3 h-3 text-muted-foreground" />}
+        </button>
+        <div className={`flex flex-col gap-1.5 sm:gap-2 overflow-hidden transition-all duration-200 ${legendOpen ? "max-h-60 px-2.5 pb-2.5 sm:px-3 sm:pb-3 opacity-100" : "max-h-0 px-2.5 pb-0 opacity-0"}`}>
           <div className="flex items-center gap-2">
             <svg width="16" height="16" viewBox="0 0 16 16">
               <circle cx="8" cy="8" r="7" fill="#ef4444" stroke="#ffffff33" strokeWidth="0.8" />
@@ -1565,7 +1617,13 @@ export default function GraphView() {
             type="text"
             value={graphSearchTerm}
             onChange={(e) => setGraphSearchTerm(e.target.value)}
-            placeholder="Find nodes..."
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setGraphSearchTerm("");
+                graphSearchInputRef.current?.blur();
+              }
+            }}
+            placeholder="Find nodes... (Ctrl+F)"
             className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground outline-none min-w-0"
           />
           {graphSearchTerm && (
@@ -1582,6 +1640,44 @@ export default function GraphView() {
             </>
           )}
         </div>
+        {/* Search results dropdown */}
+        {graphSearchResults.length > 0 && graphSearchTerm.trim() && (
+          <div className="mt-1 bg-card/95 border border-border rounded-lg backdrop-blur-sm shadow-lg max-h-[240px] overflow-y-auto styled-scrollbar">
+            {graphSearchResults.map((node) => {
+              const typeColor = node.type === "function" ? "#f59e0b"
+                : node.binaryType === "exe" ? "#ef4444"
+                : node.binaryType === "sys" ? "#8b5cf6"
+                : node.binaryType === "ocx" ? "#10b981"
+                : "#3b82f6";
+              const typeChar = node.type === "function" ? "f"
+                : node.binaryType === "exe" ? "E"
+                : node.binaryType === "sys" ? "S"
+                : node.binaryType === "ocx" ? "O"
+                : "D";
+              return (
+                <button
+                  key={node.id}
+                  onClick={() => {
+                    zoomToNode(node.id);
+                    setGraphSearchTerm("");
+                  }}
+                  className="flex items-center gap-2 w-full px-2.5 py-1.5 text-left hover:bg-accent transition-colors text-xs"
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" className="shrink-0">
+                    <circle cx="8" cy="8" r="7" fill={typeColor} />
+                    <text x="8" y="8.5" textAnchor="middle" dominantBaseline="middle" fill="#fff" fontSize="8" fontWeight="bold">{typeChar}</text>
+                  </svg>
+                  <span className="truncate text-foreground">{node.name}</span>
+                </button>
+              );
+            })}
+            {graphSearchCount > graphSearchResults.length && (
+              <div className="px-2.5 py-1 text-[10px] text-muted-foreground text-center border-t border-border">
+                +{graphSearchCount - graphSearchResults.length} more
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Stats overlay */}
@@ -1691,6 +1787,13 @@ export default function GraphView() {
       {/* Zoom controls */}
       <div className="absolute bottom-2 right-2 sm:bottom-4 sm:right-4 z-10 flex flex-col gap-1 pointer-events-auto">
         <DetailPanelToggle />
+        <button
+          onClick={handleExportPng}
+          className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
+          title="Export as PNG"
+        >
+          <Camera className="w-4 h-4" />
+        </button>
         <button
           onClick={handleZoomToFit}
           className="flex items-center justify-center w-8 h-8 rounded-lg bg-card/90 border border-border shadow-sm backdrop-blur-sm text-foreground hover:bg-accent transition-colors"
