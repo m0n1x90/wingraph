@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { WinBinary, WinGraphData, GraphData, GraphNode, GraphLink, QueryResult } from "./types";
+import { WinBinary, WinGraphData, WinGraphMetadata, GraphData, GraphNode, GraphLink, QueryResult } from "./types";
 import { executeQuery, PREBUILT_QUERIES, ensureIndex, lookupBinary, makeBinaryNode } from "./query-engine";
 
 // How many nodes to show initially / per expansion
@@ -149,6 +149,7 @@ interface WinGraphStore {
   // Data
   binaries: WinBinary[];
   setBinaries: (binaries: WinBinary[]) => void;
+  metadata: WinGraphMetadata | null;
   dataLoaded: boolean;
   dataError: string | null;
   loadData: () => Promise<void>;
@@ -244,6 +245,7 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
   binaries: [],
   dataLoaded: false,
   dataError: null,
+  metadata: null,
   setBinaries: (binaries) => {
     set({ binaries, dataLoaded: true, filteredBinaries: binaries });
     // Default view: show all binaries overview
@@ -259,6 +261,7 @@ export const useWinGraphStore = create<WinGraphStore>((set, get) => ({
       const res = await fetch("/wingraph-data.json");
       if (!res.ok) throw new Error(`Failed to load data: ${res.status}`);
       const data: WinGraphData = await res.json();
+      set({ metadata: data.metadata ?? null });
       get().setBinaries(data.binaries);
     } catch (err: unknown) {
       set({ dataError: err instanceof Error ? err.message : "Failed to load data", dataLoaded: false });

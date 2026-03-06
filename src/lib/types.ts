@@ -40,13 +40,17 @@ export interface GraphData {
 }
 
 /** For the file upload / data format */
+export interface WinGraphMetadata {
+  generatedAt?: string;
+  system?: string;
+  windowsVersion?: string;
+  scanPath?: string;
+  totalBinaries?: number;
+}
+
 export interface WinGraphData {
   binaries: WinBinary[];
-  metadata?: {
-    generatedAt?: string;
-    system?: string;
-    totalBinaries?: number;
-  };
+  metadata?: WinGraphMetadata;
 }
 
 /** Query result */

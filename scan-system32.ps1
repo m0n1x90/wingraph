@@ -300,12 +300,17 @@ foreach ($file in $files) {
 
 Write-Progress -Activity "Scanning binaries" -Completed
 
+# Gather OS version info
+$osInfo = Get-CimInstance Win32_OperatingSystem
+$winVersion = "$($osInfo.Caption) (Build $($osInfo.BuildNumber))"
+
 $output = @{
     metadata = @{
-        generatedAt   = (Get-Date).ToString("o")
-        system        = $env:COMPUTERNAME
-        scanPath      = $ScanPath
-        totalBinaries = $binaries.Count
+        generatedAt    = (Get-Date).ToString("o")
+        system         = $env:COMPUTERNAME
+        windowsVersion = $winVersion
+        scanPath       = $ScanPath
+        totalBinaries  = $binaries.Count
     }
     binaries = $binaries.ToArray()
 }
